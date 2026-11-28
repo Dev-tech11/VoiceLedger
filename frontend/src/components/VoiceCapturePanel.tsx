@@ -1,4 +1,4 @@
-import React, { useCallback, useRef, useState } from "react";
+import React, { useCallback, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowRight,
@@ -28,6 +28,7 @@ export const VoiceCapturePanel: React.FC<VoiceCapturePanelProps> = ({
 }) => {
   const {
     navigate,
+    customers,
     voiceTranscript,
     setVoiceTranscript,
     voiceInputSource,
@@ -43,6 +44,8 @@ export const VoiceCapturePanel: React.FC<VoiceCapturePanelProps> = ({
   const [parseError, setParseError] = useState<string | null>(null);
   const [speakingAnswer, setSpeakingAnswer] = useState(false);
 
+  const hintNames = useMemo(() => customers.map((c) => c.name), [customers]);
+
   const appendFinalSpeech = useCallback(
     (segment: string) => {
       setVoiceInputSource("browser_mic");
@@ -56,6 +59,7 @@ export const VoiceCapturePanel: React.FC<VoiceCapturePanelProps> = ({
 
   const speech = useSpeechRecognition({
     initialLang: "en-IN",
+    hintNames,
     onFinalText: appendFinalSpeech,
   });
 
@@ -73,7 +77,7 @@ export const VoiceCapturePanel: React.FC<VoiceCapturePanelProps> = ({
     speech.setLang(nextSpeech);
     if (speech.status === "listening") {
       speech.stop();
-      setTimeout(() => speech.start(nextSpeech), 120);
+      setTimeout(() => speech.start(nextSpeech), 150);
     }
   };
 
@@ -112,7 +116,11 @@ export const VoiceCapturePanel: React.FC<VoiceCapturePanelProps> = ({
       const result = await api.parseVoice(
         fullText,
         parseLang,
-        voiceInputSource as InputSource
+        voiceInputSource as InputSource,
+        {
+          alternatives: speech.alternatives,
+          recognitionConfidence: speech.confidence,
+        }
       );
       if (result.intent === "query" && result.answer) {
         setVoiceAnswer(result.answer);
@@ -121,6 +129,8 @@ export const VoiceCapturePanel: React.FC<VoiceCapturePanelProps> = ({
         setVoiceAnswer(null);
         setReviewSession({
           transcript: result.transcript,
+          correctedTranscript: result.corrected_transcript,
+          alternatives: speech.alternatives,
           inputSource: voiceInputSource,
           language: result.detected_language,
           draft: result.draft,
@@ -180,7 +190,6 @@ export const VoiceCapturePanel: React.FC<VoiceCapturePanelProps> = ({
       >
         {/* Top Voice Focal Area: Large Circular Mic + Status + Language Switcher */}
         <div className="flex flex-col sm:flex-row sm:items-center gap-4 sm:gap-6">
-          {/* Large Circular Mic Button */}
           <div className="flex items-center gap-4">
             <div className="relative shrink-0">
               {isListening && (
@@ -210,9 +219,7 @@ export const VoiceCapturePanel: React.FC<VoiceCapturePanelProps> = ({
             </div>
 
             <div className="sm:hidden">
-              <div
-                className={`text-sm font-bold ${isHero ? "text-white" : "text-ink"}`}
-              >
+              <div className={`text-sm font-bold ${isHero ? "text-white" : "text-ink"}`}>
                 {isListening ? "Listening..." : "Tap Mic to Speak"}
               </div>
               <div className={`text-xs mt-0.5 ${isHero ? "text-white/80" : "text-ink-muted"}`}>
@@ -221,7 +228,6 @@ export const VoiceCapturePanel: React.FC<VoiceCapturePanelProps> = ({
             </div>
           </div>
 
-          {/* Status & Controls */}
           <div className="flex-1 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -251,17 +257,12 @@ export const VoiceCapturePanel: React.FC<VoiceCapturePanelProps> = ({
                           ? "Error"
                           : "Ready"}
                 </span>
-                <span
-                  className={`text-xs font-medium ${
-                    isHero ? "text-white/85" : "text-ink-muted"
-                  }`}
-                >
+                <span className={`text-xs font-medium ${isHero ? "text-white/85" : "text-ink-muted"}`}>
                   {statusLabel}
                 </span>
               </div>
             </div>
 
-            {/* Speech & Parser Language Toggle */}
             <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Speech Language">
               <button
                 type="button"
@@ -323,18 +324,13 @@ export const VoiceCapturePanel: React.FC<VoiceCapturePanelProps> = ({
           </div>
         </div>
 
-        {/* Speech error banner */}
         {speech.error && (
           <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 flex items-start justify-between gap-2">
             <div className="flex items-start gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{speech.error}</span>
             </div>
-            <button
-              type="button"
-              onClick={focusWisprFlowBox}
-              className="font-bold underline shrink-0"
-            >
+            <button type="button" onClick={focusWisprFlowBox} className="font-bold underline shrink-0">
               Use Wispr Flow
             </button>
           </div>
@@ -389,7 +385,7 @@ export const VoiceCapturePanel: React.FC<VoiceCapturePanelProps> = ({
               setParseError(null);
             }}
             onPaste={() => setVoiceInputSource("manual")}
-            placeholder='Tap mic above OR focus here and dictate with Wispr Flow: "Today sales 2000 rupees", "Ravi 500 credit paid 200", "ரவி 500 ரூபாய் கடன் வாங்கினார்."'
+            placeholder='Tap mic above OR focus here and dictate with Wispr Flow: "Ravi bought 2 kg rice for 120 rupees", "ரவி 500 ரூபாய் கடன் வாங்கினார்."'
             className="w-full rounded-xl border border-[#CED7D1] bg-white p-3 text-sm sm:text-base text-ink placeholder:text-ink-muted/65 focus:border-forest focus:outline-none focus:ring-2 focus:ring-forest/20 leading-relaxed"
           />
 
@@ -400,6 +396,23 @@ export const VoiceCapturePanel: React.FC<VoiceCapturePanelProps> = ({
             </div>
           )}
 
+          {/* Alternative hypotheses from SpeechRecognition */}
+          {speech.alternatives.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              <span className="text-ink-muted font-medium">Did you say:</span>
+              {speech.alternatives.slice(0, 3).map((alt) => (
+                <button
+                  key={alt}
+                  type="button"
+                  onClick={() => setVoiceTranscript(alt)}
+                  className="rounded-full bg-ivory border border-[#D4DBD6] px-2.5 py-0.5 text-ink hover:bg-mint hover:border-mint-border"
+                >
+                  {alt}
+                </button>
+              ))}
+            </div>
+          )}
+
           {parseError && (
             <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 flex items-start gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -407,14 +420,9 @@ export const VoiceCapturePanel: React.FC<VoiceCapturePanelProps> = ({
             </div>
           )}
 
-          {/* Primary Action Bar — always visible without scrolling */}
           <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="submit"
-                disabled={processing}
-                className="btn-primary px-5 py-2.5 text-sm shadow-sm"
-              >
+              <button type="submit" disabled={processing} className="btn-primary px-5 py-2.5 text-sm shadow-sm">
                 <Send className="w-4 h-4" />
                 <span>{processing ? "Processing..." : "Process Transaction"}</span>
               </button>
@@ -450,7 +458,6 @@ export const VoiceCapturePanel: React.FC<VoiceCapturePanelProps> = ({
         </div>
       </form>
 
-      {/* Voice Answer Card for Business Questions */}
       {voiceAnswer && (
         <div className="card-surface p-5 border-forest/30 bg-gradient-to-br from-white to-mint/40 space-y-2.5">
           <div className="flex items-center justify-between gap-2">

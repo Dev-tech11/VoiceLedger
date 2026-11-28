@@ -3,7 +3,7 @@ import { jsPDF } from "jspdf";
 
 /**
  * Render the HTML invoice element (using browser-native Tamil + English text shaping)
- * into a crisp A4 PDF Blob/File so Tamil Unicode glyphs never turn into tofu boxes.
+ * into an A4 PDF Blob/File with automatic multi-page slicing if content exceeds 1 page.
  */
 export async function renderInvoicePdfBlob(element: HTMLElement): Promise<Blob> {
   if (typeof document !== "undefined" && document.fonts?.ready) {
@@ -20,11 +20,25 @@ export async function renderInvoicePdfBlob(element: HTMLElement): Promise<Blob> 
   const imgData = canvas.toDataURL("image/png");
   const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
   const pageWidth = pdf.internal.pageSize.getWidth();
+  const pageHeight = pdf.internal.pageSize.getHeight();
   const margin = 12;
   const maxImgWidth = pageWidth - margin * 2;
-  const imgHeight = (canvas.height * maxImgWidth) / canvas.width;
+  const totalImgHeight = (canvas.height * maxImgWidth) / canvas.width;
+  const usablePageHeight = pageHeight - margin * 2;
 
-  pdf.addImage(imgData, "PNG", margin, margin, maxImgWidth, imgHeight);
+  let heightLeft = totalImgHeight;
+  let positionY = margin;
+
+  pdf.addImage(imgData, "PNG", margin, positionY, maxImgWidth, totalImgHeight);
+  heightLeft -= usablePageHeight;
+
+  while (heightLeft > 2) {
+    positionY -= usablePageHeight;
+    pdf.addPage();
+    pdf.addImage(imgData, "PNG", margin, positionY, maxImgWidth, totalImgHeight);
+    heightLeft -= usablePageHeight;
+  }
+
   return pdf.output("blob");
 }
 

@@ -34,6 +34,8 @@ export const CustomerLedgerPage: React.FC = () => {
   const [editingPhone, setEditingPhone] = useState(false);
   const [phoneInput, setPhoneInput] = useState("");
   const [savingPhone, setSavingPhone] = useState(false);
+  const [aliasInput, setAliasInput] = useState("");
+  const [savingAlias, setSavingAlias] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -150,6 +152,22 @@ export const CustomerLedgerPage: React.FC = () => {
     }
   };
 
+  const handleAddAlias = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!detail || !aliasInput.trim()) return;
+    setSavingAlias(true);
+    setError(null);
+    try {
+      await api.addCustomerAlias(detail.id, aliasInput.trim());
+      setAliasInput("");
+      bumpDataVersion();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not add alias.");
+    } finally {
+      setSavingAlias(false);
+    }
+  };
+
   const totalOutstanding = customers.reduce(
     (sum, c) => sum + Math.max(c.outstanding_balance, 0),
     0
@@ -175,7 +193,7 @@ export const CustomerLedgerPage: React.FC = () => {
         <button
           type="button"
           onClick={() => setShowAddForm((v) => !v)}
-          className="btn-primary self-start sm:self-auto"
+          className="btn-primary self-start sm:self-auto shrink-0 whitespace-nowrap"
         >
           <UserPlus className="w-4 h-4" />
           <span>Add Customer</span>
@@ -273,14 +291,14 @@ export const CustomerLedgerPage: React.FC = () => {
       )}
 
       {/* Search */}
-      <div className="relative">
-        <Search className="w-4 h-4 text-ink-muted absolute left-3.5 top-1/2 -translate-y-1/2" />
+      <div className="relative w-full">
+        <Search className="w-4 h-4 text-ink-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
         <input
           type="search"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search customers by name or phone (e.g., Ravi or ரவி)..."
-          className="input-field pl-10"
+          placeholder="Search customers (Ravi / ரவி / phone)..."
+          className="input-field pl-11 pr-4"
         />
       </div>
 
@@ -368,7 +386,7 @@ export const CustomerLedgerPage: React.FC = () => {
                           value={phoneInput}
                           onChange={(e) => setPhoneInput(e.target.value)}
                           placeholder="10-digit WhatsApp number"
-                          className="input-field py-1.5 text-xs w-44 min-h-[36px]"
+                          className="input-field py-1.5 text-xs w-full sm:w-48 min-w-0 min-h-[36px]"
                         />
                         <button
                           type="submit"
@@ -413,6 +431,43 @@ export const CustomerLedgerPage: React.FC = () => {
                     {detail.notes && (
                       <p className="text-xs text-ink-muted">{detail.notes}</p>
                     )}
+
+                    {/* Confirmed Tamil / English Voice Aliases */}
+                    <div className="pt-2 space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] font-semibold text-ink-muted">
+                          Voice Aliases:
+                        </span>
+                        {detail.aliases.length === 0 ? (
+                          <span className="text-[11px] text-ink-muted">None</span>
+                        ) : (
+                          detail.aliases.map((al) => (
+                            <span
+                              key={al}
+                              className="rounded-full bg-mint border border-mint-border px-2 py-0.5 text-[11px] font-semibold text-forest"
+                            >
+                              {al}
+                            </span>
+                          ))
+                        )}
+                      </div>
+                      <form onSubmit={handleAddAlias} className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+                        <input
+                          type="text"
+                          value={aliasInput}
+                          onChange={(e) => setAliasInput(e.target.value)}
+                          placeholder="Add alias (e.g., ராகுல்)"
+                          className="input-field py-1.5 text-xs flex-1 min-w-0 sm:max-w-[270px] min-h-[36px]"
+                        />
+                        <button
+                          type="submit"
+                          disabled={savingAlias || !aliasInput.trim()}
+                          className="btn-secondary py-1.5 px-3 text-xs min-h-[36px] shrink-0"
+                        >
+                          {savingAlias ? "..." : "Add Alias"}
+                        </button>
+                      </form>
+                    </div>
                   </div>
 
                   <div className="sm:text-right">

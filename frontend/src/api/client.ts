@@ -5,6 +5,8 @@ import type {
   DashboardSummary,
   InputSource,
   Invoice,
+  InvoiceStatusFilter,
+  InvoiceSummary,
   PartialSaleOut,
   ReportsResponse,
   Transaction,
@@ -66,13 +68,20 @@ export const api = {
     return request<ReportsResponse>(`/api/reports/summary${qs ? `?${qs}` : ""}`);
   },
 
-  parseVoice: (transcript: string, language: string, inputSource: InputSource) =>
+  parseVoice: (
+    transcript: string,
+    language: string,
+    inputSource: InputSource,
+    options?: { alternatives?: string[]; recognitionConfidence?: number | null }
+  ) =>
     request<VoiceParseResponse>("/api/voice/parse", {
       method: "POST",
       body: JSON.stringify({
         transcript,
         language,
         input_source: inputSource,
+        alternatives: options?.alternatives || [],
+        recognition_confidence: options?.recognitionConfidence ?? null,
       }),
     }),
 
@@ -81,6 +90,23 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ question, language }),
     }),
+
+  saveVocabularyCorrection: (
+    spokenPhrase: string,
+    correctedPhrase: string,
+    category: "customer" | "product" | "business_term"
+  ) =>
+    request<{ id: number; spoken_phrase: string; corrected_phrase: string }>(
+      "/api/voice/vocabulary",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          spoken_phrase: spokenPhrase,
+          corrected_phrase: correctedPhrase,
+          category,
+        }),
+      }
+    ),
 
   listTransactions: (filters?: {
     transaction_type?: string;
@@ -135,6 +161,22 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  updatePartialSaleBatch: (
+    batchId: string,
+    payload: {
+      total_amount: number;
+      received_amount: number;
+      description: string;
+      customer_name?: string | null;
+      customer_phone?: string | null;
+      transaction_date: string;
+    }
+  ) =>
+    request<PartialSaleOut>(`/api/transactions/partial-sale/${encodeURIComponent(batchId)}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+
   updateTransaction: (
     id: number,
     payload: {
@@ -152,10 +194,13 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  deleteTransaction: (id: number) =>
-    request<{ status: string; id: number }>(`/api/transactions/${id}?confirm=true`, {
-      method: "DELETE",
-    }),
+  deleteTransaction: (id: number, deleteBatch = false) =>
+    request<{ status: string; id: number }>(
+      `/api/transactions/${id}?confirm=true${deleteBatch ? "&delete_batch=true" : ""}`,
+      {
+        method: "DELETE",
+      }
+    ),
 
   listCustomers: (search?: string) => {
     const qs = search ? `?search=${encodeURIComponent(search)}` : "";
@@ -176,10 +221,35 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  listInvoices: (search?: string) => {
-    const qs = search ? `?search=${encodeURIComponent(search)}` : "";
-    return request<Invoice[]>(`/api/invoices${qs}`);
+  addCustomerAlias: (customerId: number, alias: string) =>
+    request<{ id: number; customer_id: number; alias: string }>(
+      `/api/customers/${customerId}/aliases`,
+      {
+        method: "POST",
+        body: JSON.stringify({ alias }),
+      }
+    ),
+
+  listInvoices: (search?: string, statusFilter?: InvoiceStatusFilter) => {
+    const params = new URLSearchParams();
+    if (search) params.set("search", search);
+    if (statusFilter) params.set("status", statusFilter);
+    const qs = params.toString();
+    return request<Invoice[]>(`/api/invoices${qs ? `?${qs}` : ""}`);
   },
+
+  getInvoiceSummary: () => request<InvoiceSummary>("/api/invoices/summary"),
+
+  archiveInvoice: (id: number) =>
+    request<Invoice>(`/api/invoices/${id}/archive`, { method: "POST" }),
+
+  restoreInvoice: (id: number) =>
+    request<Invoice>(`/api/invoices/${id}/restore`, { method: "POST" }),
+
+  deleteDemoInvoice: (id: number) =>
+    request<{ status: string; id: number }>(`/api/invoices/${id}?confirm=true`, {
+      method: "DELETE",
+    }),
 
   getInvoiceByTransaction: (txId: number) =>
     request<Invoice>(`/api/invoices/by-transaction/${txId}`),

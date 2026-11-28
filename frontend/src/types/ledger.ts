@@ -39,6 +39,7 @@ export interface CustomerSummary {
   name: string;
   phone: string | null;
   notes: string | null;
+  aliases: string[];
   is_demo: boolean;
   total_credit_given: number;
   total_repaid: number;
@@ -56,6 +57,16 @@ export interface CustomerSuggestion {
   name: string;
   phone: string | null;
   similarity: number;
+  match_reason: string;
+}
+
+export interface CorrectionSuggestion {
+  original_text: string;
+  suggested_text: string;
+  category: "customer" | "product" | "business_term";
+  reason: string;
+  customer_id?: number | null;
+  customer_phone?: string | null;
 }
 
 export interface Invoice {
@@ -73,9 +84,23 @@ export interface Invoice {
   received_amount: number;
   balance_due: number;
   raw_transcript: string | null;
+  status: string;
+  sync_note: string | null;
   is_demo: boolean;
   created_at: string;
+  updated_at?: string | null;
 }
+
+export interface InvoiceSummary {
+  active_count: number;
+  voided_count: number;
+  archived_count: number;
+  active_total_amount: number;
+  active_received_amount: number;
+  active_balance_due: number;
+}
+
+export type InvoiceStatusFilter = "active" | "voided" | "archived" | "all";
 
 export interface ParsedTransactionDraft {
   transaction_type: DraftType | null;
@@ -87,7 +112,9 @@ export interface ParsedTransactionDraft {
   customer_name: string | null;
   customer_phone: string | null;
   matched_customer_id: number | null;
+  matched_alias: string | null;
   suggested_customers: CustomerSuggestion[];
+  possible_corrections: CorrectionSuggestion[];
   suggest_invoice: boolean;
   transaction_date: string;
   confidence: "high" | "medium" | "low";
@@ -111,6 +138,7 @@ export interface VoiceAnswer {
 export interface VoiceParseResponse {
   intent: "transaction" | "query" | "uncertain";
   transcript: string;
+  corrected_transcript: string;
   detected_language: "en" | "ta" | "mixed";
   input_source: string;
   draft: ParsedTransactionDraft | null;
@@ -172,13 +200,15 @@ export type AppPage =
   | "review"
   | "saved"
   | "ledger"
-  | "history"
   | "invoices"
+  | "history"
   | "reports"
   | "settings";
 
 export interface ReviewSessionState {
   transcript: string;
+  correctedTranscript: string;
+  alternatives: string[];
   inputSource: InputSource;
   language: string;
   draft: ParsedTransactionDraft;

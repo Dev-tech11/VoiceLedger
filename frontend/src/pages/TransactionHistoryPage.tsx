@@ -53,10 +53,10 @@ export const TransactionHistoryPage: React.FC = () => {
     };
   }, [filterType, search, dataVersion]);
 
-  const handleConfirmDelete = async (id: number) => {
+  const handleConfirmDelete = async (tx: Transaction) => {
     setDeleting(true);
     try {
-      await api.deleteTransaction(id);
+      await api.deleteTransaction(tx.id, Boolean(tx.batch_id));
       setConfirmDeleteId(null);
       bumpDataVersion();
     } catch (err) {
@@ -94,7 +94,7 @@ export const TransactionHistoryPage: React.FC = () => {
           </p>
         </div>
 
-        <button type="button" onClick={() => navigate("voice")} className="btn-primary self-start">
+        <button type="button" onClick={() => navigate("voice")} className="btn-primary self-start shrink-0 whitespace-nowrap">
           <Mic className="w-4 h-4" />
           <span>New Entry</span>
         </button>
@@ -102,14 +102,14 @@ export const TransactionHistoryPage: React.FC = () => {
 
       {/* Filters */}
       <div className="card-surface p-4 space-y-3">
-        <div className="relative">
-          <Search className="w-4 h-4 text-ink-muted absolute left-3.5 top-1/2 -translate-y-1/2" />
+        <div className="relative w-full">
+          <Search className="w-4 h-4 text-ink-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search description, customer name, or transcript..."
-            className="input-field pl-10"
+            className="input-field pl-11 pr-4"
           />
         </div>
 
@@ -180,7 +180,7 @@ export const TransactionHistoryPage: React.FC = () => {
                     </span>
                   )}
                   {tx.raw_transcript && (
-                    <span className="truncate max-w-md" title={tx.raw_transcript}>
+                    <span className="truncate max-w-full sm:max-w-md min-w-0" title={tx.raw_transcript}>
                       Transcript: “{tx.raw_transcript}”
                     </span>
                   )}
@@ -228,10 +228,10 @@ export const TransactionHistoryPage: React.FC = () => {
                       <button
                         type="button"
                         disabled={deleting}
-                        onClick={() => handleConfirmDelete(tx.id)}
+                        onClick={() => handleConfirmDelete(tx)}
                         className="rounded-xl bg-red-600 text-white px-3 py-2 text-xs font-semibold hover:bg-red-700 min-h-[38px]"
                       >
-                        {deleting ? "..." : "Confirm"}
+                        {deleting ? "..." : tx.batch_id ? "Delete Linked" : "Confirm"}
                       </button>
                       <button
                         type="button"

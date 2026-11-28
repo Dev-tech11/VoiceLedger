@@ -4,7 +4,7 @@ from datetime import date, datetime, timezone
 from enum import Enum
 from typing import Optional
 
-from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Index, String, Text
+from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -59,6 +59,39 @@ class Customer(Base):
     invoices: Mapped[list["Invoice"]] = relationship(
         "Invoice", back_populates="customer", passive_deletes=True
     )
+    aliases: Mapped[list["CustomerAlias"]] = relationship(
+        "CustomerAlias", back_populates="customer", cascade="all, delete-orphan"
+    )
+
+
+class CustomerAlias(Base):
+    """Confirmed alternative spellings / Tamil-English aliases for an existing customer."""
+
+    __tablename__ = "customer_aliases"
+
+    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    customer_id: Mapped[int] = mapped_column(
+        ForeignKey("customers.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    alias: Mapped[str] = mapped_column(String(120), nullable=False)
+    normalized_alias: Mapped[str] = mapped_column(String(120), nullable=False, unique=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+    customer: Mapped[Customer] = relationship("Customer", back_populates="aliases")
+
+
+class VocabularyCorrection(Base):
+    """Confirmed shopkeeper vocabulary / product / name corrections remembered explicitly."""
+
+    __tablename__ = "vocabulary_corrections"
+
+    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    spoken_phrase: Mapped[str] = mapped_column(String(120), nullable=False)
+    normalized_spoken: Mapped[str] = mapped_column(String(120), nullable=False, unique=True, index=True)
+    corrected_phrase: Mapped[str] = mapped_column(String(120), nullable=False)
+    category: Mapped[str] = mapped_column(String(32), default="business_term", nullable=False)
+    use_count: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
 
 class Transaction(Base):
@@ -99,7 +132,7 @@ class Transaction(Base):
 
 
 class Invoice(Base):
-    """Persistent customer invoice generated from a saved transaction without duplicating ledger entries."""
+    """Persistent customer invoice synced with linked saved transaction(s)."""
 
     __tablename__ = "invoices"
     __table_args__ = (
@@ -125,8 +158,13 @@ class Invoice(Base):
     received_amount: Mapped[float] = mapped_column(Float, nullable=False)
     balance_due: Mapped[float] = mapped_column(Float, nullable=False)
     raw_transcript: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String(24), default="active", nullable=False)
+    sync_note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     is_demo: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False
+    )
 
     customer: Mapped[Optional[Customer]] = relationship("Customer", back_populates="invoices")
 

@@ -38,7 +38,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     page === "review" || page === "saved" ? "voice" : page;
 
   return (
-    <div className="min-h-screen bg-ivory text-ink flex flex-col lg:flex-row">
+    <div className="min-h-screen bg-ivory text-ink flex flex-col lg:flex-row overflow-x-hidden">
       {/* Desktop / Tablet Sidebar */}
       <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 bg-white border-r border-[#E4E7E1] z-30 print:hidden">
         <div className="p-5 border-b border-[#ECEEE9]">
@@ -152,7 +152,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 lg:pl-64 pb-24 lg:pb-10 print:pl-0 print:pb-0">
+      <main className="flex-1 min-w-0 lg:pl-64 pb-24 lg:pb-10 print:pl-0 print:pb-0">
         <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-7 print:p-0">
           {children}
         </div>
@@ -177,12 +177,12 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
               key={item.id}
               type="button"
               onClick={() => navigate(item.id)}
-              className={`flex flex-col items-center justify-center gap-0.5 px-2 py-1.5 rounded-xl min-w-[56px] min-h-[48px] transition-colors ${
+              className={`flex-1 max-w-[80px] flex flex-col items-center justify-center gap-0.5 px-1.5 py-1.5 rounded-xl min-h-[48px] transition-colors ${
                 isActive ? "text-forest bg-mint/80 font-semibold" : "text-ink-muted"
               }`}
             >
-              <Icon className="w-5 h-5" />
-              <span className="text-[11px] leading-none">{shortLabel}</span>
+              <Icon className="w-5 h-5 shrink-0" />
+              <span className="text-[11px] leading-none truncate max-w-full">{shortLabel}</span>
             </button>
           );
         })}

@@ -39,7 +39,7 @@ class Base(DeclarativeBase):
 
 
 def ensure_schema_migrations(target_engine: Engine) -> None:
-    """Safely add new columns/indexes to existing SQLite databases without losing data."""
+    """Safely add new tables, columns, and indexes to existing SQLite databases without losing data."""
     Base.metadata.create_all(bind=target_engine)
     if not str(target_engine.url).startswith("sqlite"):
         return
@@ -49,19 +49,31 @@ def ensure_schema_migrations(target_engine: Engine) -> None:
             row[1]
             for row in conn.execute(text("PRAGMA table_info(transactions)")).fetchall()
         }
-        additions = {
+        tx_additions = {
             "batch_id": "VARCHAR(80)",
             "sale_total_amount": "FLOAT",
             "sale_received_amount": "FLOAT",
             "sale_balance_due": "FLOAT",
         }
-        for col_name, col_type in additions.items():
+        for col_name, col_type in tx_additions.items():
             if col_name not in tx_cols:
                 conn.execute(text(f"ALTER TABLE transactions ADD COLUMN {col_name} {col_type}"))
 
         conn.execute(
             text("CREATE INDEX IF NOT EXISTS ix_transactions_batch_id ON transactions (batch_id)")
         )
+
+        inv_cols = {
+            row[1]
+            for row in conn.execute(text("PRAGMA table_info(invoices)")).fetchall()
+        }
+        if "status" not in inv_cols:
+            conn.execute(text("ALTER TABLE invoices ADD COLUMN status VARCHAR(24) NOT NULL DEFAULT 'active'"))
+        if "sync_note" not in inv_cols:
+            conn.execute(text("ALTER TABLE invoices ADD COLUMN sync_note TEXT"))
+        if "updated_at" not in inv_cols:
+            conn.execute(text("ALTER TABLE invoices ADD COLUMN updated_at DATETIME"))
+            conn.execute(text("UPDATE invoices SET updated_at = created_at WHERE updated_at IS NULL"))
 
 
 def get_db():

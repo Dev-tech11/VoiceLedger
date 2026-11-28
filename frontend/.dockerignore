@@ -1,0 +1,11 @@
+.git
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+*.log

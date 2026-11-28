@@ -106,6 +106,27 @@ class PartialSaleCreate(BaseModel):
         return self
 
 
+class PartialSaleUpdate(BaseModel):
+    """Atomic update for an entire linked partial-payment sale batch."""
+
+    total_amount: float = Field(..., gt=0, le=100_000_000)
+    received_amount: float = Field(..., ge=0, le=100_000_000)
+    description: str = Field(..., min_length=1, max_length=255)
+    customer_name: Optional[str] = Field(default=None, max_length=120)
+    customer_id: Optional[int] = Field(default=None, ge=1)
+    customer_phone: Optional[str] = Field(default=None, max_length=32)
+    transaction_date: date
+
+    @model_validator(mode="after")
+    def validate_amounts(self):
+        if self.received_amount > self.total_amount:
+            raise ValueError("Received amount cannot exceed total sale amount.")
+        balance = round(self.total_amount - self.received_amount, 2)
+        if balance > 0 and not (self.customer_name and self.customer_name.strip()) and not self.customer_id:
+            raise ValueError("Customer name is required when balance due is greater than 0.")
+        return self
+
+
 class TransactionUpdate(BaseModel):
     transaction_type: Optional[TransactionTypeLiteral] = None
     amount: Optional[float] = Field(default=None, gt=0, le=100_000_000)
@@ -168,6 +189,43 @@ class PartialSaleOut(BaseModel):
     created_transactions: list[TransactionOut]
 
 
+class CustomerAliasOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    customer_id: int
+    alias: str
+    created_at: datetime
+
+
+class CustomerAliasCreate(BaseModel):
+    alias: str = Field(..., min_length=1, max_length=120)
+
+    @field_validator("alias")
+    @classmethod
+    def clean_alias(cls, value: str) -> str:
+        cleaned = " ".join(value.strip().split())
+        if not cleaned:
+            raise ValueError("Alias cannot be empty.")
+        return cleaned
+
+
+class VocabularyCorrectionCreate(BaseModel):
+    spoken_phrase: str = Field(..., min_length=1, max_length=120)
+    corrected_phrase: str = Field(..., min_length=1, max_length=120)
+    category: Literal["customer", "product", "business_term"] = "business_term"
+
+
+class VocabularyCorrectionOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    spoken_phrase: str
+    corrected_phrase: str
+    category: str
+    use_count: int
+
+
 class CustomerCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
     phone: Optional[str] = Field(default=None, max_length=32)
@@ -193,6 +251,7 @@ class CustomerSummary(BaseModel):
     name: str
     phone: Optional[str] = None
     notes: Optional[str] = None
+    aliases: list[str] = []
     is_demo: bool
     total_credit_given: float
     total_repaid: float
@@ -210,6 +269,16 @@ class CustomerSuggestion(BaseModel):
     name: str
     phone: Optional[str] = None
     similarity: float
+    match_reason: str = "fuzzy"
+
+
+class CorrectionSuggestion(BaseModel):
+    original_text: str
+    suggested_text: str
+    category: Literal["customer", "product", "business_term"]
+    reason: str
+    customer_id: Optional[int] = None
+    customer_phone: Optional[str] = None
 
 
 class InvoiceCreate(BaseModel):
@@ -239,12 +308,26 @@ class InvoiceOut(BaseModel):
     received_amount: float
     balance_due: float
     raw_transcript: Optional[str] = None
+    status: str = "active"
+    sync_note: Optional[str] = None
     is_demo: bool
     created_at: datetime
+    updated_at: Optional[datetime] = None
+
+
+class InvoiceSummary(BaseModel):
+    active_count: int
+    voided_count: int
+    archived_count: int
+    active_total_amount: float
+    active_received_amount: float
+    active_balance_due: float
 
 
 class VoiceParseRequest(BaseModel):
     transcript: str = Field(..., min_length=1, max_length=2000)
+    alternatives: list[str] = Field(default_factory=list, max_length=5)
+    recognition_confidence: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     language: str = Field(default="auto", max_length=16)
     input_source: InputSourceLiteral = "wispr_flow"
     reference_date: Optional[date] = None
@@ -260,7 +343,9 @@ class ParsedTransactionDraft(BaseModel):
     customer_name: Optional[str] = None
     customer_phone: Optional[str] = None
     matched_customer_id: Optional[int] = None
+    matched_alias: Optional[str] = None
     suggested_customers: list[CustomerSuggestion] = []
+    possible_corrections: list[CorrectionSuggestion] = []
     suggest_invoice: bool = False
     transaction_date: date
     confidence: Literal["high", "medium", "low"]
@@ -284,6 +369,7 @@ class VoiceAnswer(BaseModel):
 class VoiceParseResponse(BaseModel):
     intent: Literal["transaction", "query", "uncertain"]
     transcript: str
+    corrected_transcript: str
     detected_language: Literal["en", "ta", "mixed"]
     input_source: str
     draft: Optional[ParsedTransactionDraft] = None

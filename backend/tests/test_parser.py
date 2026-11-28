@@ -1,11 +1,11 @@
-"""Unit tests for the transparent bilingual English/Tamil/Tanglish voice parser."""
+"""Unit and regression tests for the transparent bilingual English/Tamil/Tanglish voice parser."""
 
 from datetime import date, timedelta
 
 from app.parser import parse_transcript
 
 
-REF_DATE = date(2026, 11, 28)
+REF_DATE = date(2026, 11, 29)
 
 
 def test_parse_english_sales():
@@ -52,6 +52,104 @@ def test_parse_english_repayment():
     assert res.draft.missing_fields == []
 
 
+def test_quantity_versus_currency_amount():
+    res = parse_transcript("Ravi bought 2 kg rice for 120 rupees.", reference_date=REF_DATE)
+    assert res.intent == "transaction"
+    assert res.draft is not None
+    assert res.draft.transaction_type == "sale"
+    assert res.draft.amount == 120.0
+    assert res.draft.customer_name == "Ravi"
+    assert "2 kg rice" in res.draft.description.lower()
+    assert "amount" not in res.draft.uncertain_fields
+
+
+def test_tamil_colloquial_quantity_vs_currency_regression():
+    res = parse_transcript(
+        "சக்தி இரண்டு கிலோ தக்காளி வாங்கிட்டு 100 ரூபீஸ் கையில் கொடுத்தார்",
+        reference_date=REF_DATE,
+    )
+    assert res.intent == "transaction"
+    assert res.detected_language == "ta"
+    assert res.draft is not None
+    assert res.draft.transaction_type == "sale"
+    assert res.draft.amount == 100.0
+    assert res.draft.customer_name == "சக்தி"
+    assert res.draft.description == "2 kg tomatoes"
+    assert res.draft.missing_fields == []
+    assert "amount" not in res.draft.uncertain_fields
+
+
+def test_english_spoken_quantity_and_tamil_currency_variants():
+    r_en = parse_transcript(
+        "Sakthi bought two kg tomatoes and paid 100 rupees cash",
+        reference_date=REF_DATE,
+    )
+    assert r_en.draft is not None
+    assert r_en.draft.transaction_type == "sale"
+    assert r_en.draft.amount == 100.0
+    assert r_en.draft.customer_name == "Sakthi"
+    assert "2 kg tomatoes" in r_en.draft.description.lower() or "two kg tomatoes" in r_en.draft.description.lower()
+
+    for phrase in (
+        "சக்தி 100 ரூபா காசு கொடுத்தார்",
+        "சக்தி 100 ருபீஸ் கையில் கொடுத்தார்",
+        "சக்தி 100 ரூபாய் காசு கொடுத்தார்",
+    ):
+        r_ta = parse_transcript(phrase, reference_date=REF_DATE)
+        assert r_ta.draft is not None
+        assert r_ta.draft.transaction_type == "sale"
+        assert r_ta.draft.amount == 100.0
+        assert r_ta.draft.customer_name == "சக்தி"
+
+
+def test_ambiguous_transcript_requests_clarification():
+    res = parse_transcript("Ravi 200 rupees", reference_date=REF_DATE)
+    assert res.intent == "uncertain"
+    assert res.draft is not None
+    assert res.draft.transaction_type is None
+    assert res.draft.amount == 200.0
+    assert res.draft.customer_name == "Ravi"
+    assert "transaction_type" in res.draft.missing_fields
+    assert any("Clarification needed" in w for w in res.draft.warnings)
+
+
+def test_raghul_misrecognized_as_ragon_phonetic_and_alternatives():
+    existing = [(1, "Raghul", "9876543210"), (2, "Ravi", None)]
+    res = parse_transcript(
+        "Ragon 500 rupees credit",
+        existing_customers=existing,
+        alternatives=["Raghul 500 rupees credit"],
+        recognition_confidence=0.65,
+        reference_date=REF_DATE,
+    )
+    assert res.draft is not None
+    # Never silently overwrites customer identity
+    assert res.draft.customer_name == "Ragon"
+    assert res.draft.matched_customer_id is None
+    assert any(s.name == "Raghul" for s in res.draft.suggested_customers)
+    assert any(c.suggested_text == "Raghul" for c in res.draft.possible_corrections)
+    assert "customer_name" in res.draft.uncertain_fields
+
+
+def test_tamil_english_cross_script_suggestion_and_confirmed_alias():
+    existing = [(1, "Raghul", None), (2, "Ravi", None)]
+    # Without confirmed alias, ராகுல் suggests Raghul without silent merge
+    unconfirmed = parse_transcript("ராகுல் 300 ரூபாய் கடன் வாங்கினார்.", existing_customers=existing)
+    assert unconfirmed.draft is not None
+    assert any(s.name == "Raghul" for s in unconfirmed.draft.suggested_customers)
+
+    # With confirmed alias, ராகுல் resolves to Raghul cleanly
+    confirmed = parse_transcript(
+        "ராகுல் 300 ரூபாய் கடன் வாங்கினார்.",
+        existing_customers=existing,
+        confirmed_aliases=[("ராகுல்", 1, "Raghul", None)],
+    )
+    assert confirmed.draft is not None
+    assert confirmed.draft.matched_customer_id == 1
+    assert confirmed.draft.customer_name == "Raghul"
+    assert confirmed.draft.matched_alias == "ராகுல்"
+
+
 def test_parse_indian_numbers_thousands_and_lakhs():
     r1 = parse_transcript("Today sales 1,25,000 rupees.", reference_date=REF_DATE)
     assert r1.draft is not None and r1.draft.amount == 125000.0
@@ -80,19 +178,8 @@ def test_parse_partial_payment_and_invoice_request():
     assert res.draft.suggest_invoice is True
 
 
-def test_parse_customer_suggestion_without_silent_overwrite():
-    existing = [(1, "Ravi", "9876543210")]
-    res = parse_transcript("Ravii paid back 200 rupees.", existing_customers=existing, reference_date=REF_DATE)
-    assert res.draft is not None
-    assert res.draft.customer_name == "Ravii"
-    assert res.draft.matched_customer_id is None
-    assert len(res.draft.suggested_customers) == 1
-    assert res.draft.suggested_customers[0].name == "Ravi"
-    assert "customer_name" in res.draft.uncertain_fields
-
-
 def test_parse_yesterday_date_not_confused_with_amount():
-    res = parse_transcript("Yesterday 2026-11-26 tea snacks expense 150", reference_date=REF_DATE)
+    res = parse_transcript("Yesterday 2026-11-28 tea snacks expense 150", reference_date=REF_DATE)
     assert res.draft is not None
     assert res.draft.transaction_type == "expense"
     assert res.draft.amount == 150.0

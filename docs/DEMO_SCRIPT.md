@@ -1,24 +1,21 @@
 # VoiceLedger — YouTube Demo Script (3–4 Minutes)
 
-## Scene 1: Problem & Opening (0:00 – 0:30)
-- **Visual:** Show `Dashboard` on mobile viewport (or desktop + phone side-by-side) with `VoiceLedger` branding.
-- **Narration:** "Small kirana shopkeepers and street vendors in India still track daily sales, petrol expenses, and customer credit in handwritten notebooks because typing into accounting apps while serving customers is too slow. VoiceLedger solves this with Wispr Flow voice-first bookkeeping in Tamil and English."
+## Scene 1: Voice-First Dashboard & Problem (0:00 – 0:35)
+- **Visual:** Open `http://localhost:5173/` (desktop + Android mobile layout). Show the large circular microphone button and Wispr Flow text field right above the fold on the Dashboard.
+- **Narration:** "Small Indian shopkeepers still track sales, petrol expenses, and customer udhaar on paper. VoiceLedger puts a large circular microphone and Wispr Flow dictation front-and-center so merchants can record and invoice in seconds."
 
-## Scene 2: Clean Empty State & Wispr Flow Sale Entry (0:30 – 1:15)
-- **Visual:** Open **Voice Assistant**, tap **Focus Input Box**, activate **Wispr Flow**, and dictate: `"Today sales 2000 rupees."`
-- **Action:** Tap **Interpret Transcript** -> show **Transaction Review** screen -> tap **Confirm & Save** -> show **Transaction Saved** confirmation.
-- **Narration:** "Wispr Flow inserts the transcript straight into our multiline field. VoiceLedger parses the type, amount, and date transparently, and always lets the shopkeeper review before saving."
+## Scene 2: Live Voice, Smart Correction & Customer Aliases (0:35 – 1:25)
+- **Visual:** Tap the circular microphone on the Dashboard (or enter `"Ragon 500 rupees credit"` when `Raghul` exists in Customer Ledger).
+- **Action:** Tap **Process Transaction** -> show Review screen preserving `"Ragon"` while suggesting **Raghul** (phonetic/speech match). Select **Raghul**, check **"Remember 'Ragon' as a confirmed alias"**, tap **Confirm & Save**.
+- **Narration:** "VoiceLedger never silently overwrites a customer name. It suggests Raghul phonetically and remembers the confirmed alias for next time."
 
-## Scene 3: Tanglish Expense & Tamil Customer Credit (1:15 – 2:10)
-- **Visual:** Dictate `"Innaiku 500 rupees petrol expense."` -> Confirm & Save.
-- **Visual:** Dictate `"ரவி 500 ரூபாய் கடன் வாங்கினார்."` -> show Tamil Unicode parsing (`Customer: ரவி`, `Type: Credit Given`) -> Confirm & Save.
-- **Visual:** Dictate `"Ravi paid back 200 rupees."` (or `"ரவி 200 ரூபாய் திருப்பி கொடுத்தார்."`) -> Confirm & Save.
-- **Narration:** "Notice on the Dashboard that ₹500 customer credit is tracked as Outstanding Credit—never confused with cash sales—and the ₹200 repayment increases cash received while reducing Ravi's balance to ₹300."
+## Scene 3: Quantity vs. Currency, Partial Payment & Invoice (1:25 – 2:30)
+- **Visual:** Process `"Ravi bought 2 kg rice for 120 rupees."` -> show parser extracting `₹120` (not `2 kg`) as a Cash Sale to Ravi.
+- **Visual:** Process `"Make invoice for Ravi sold goods 1000 rupees, paid 400 cash."` -> Review shows Partial Payment (`Total ₹1000`, `Cash ₹400`, `Credit ₹600`). Save -> click **Generate Invoice** -> preview Tamil/English PDF, show **Download PDF** & **Share / WhatsApp PDF** (with phone confirmation).
 
-## Scene 4: Voice-Based Business Answers & Error Correction (2:10 – 3:00)
-- **Visual:** Ask `"How much did I earn today?"` and `"ரவி எவ்வளவு கடன் வாங்கியிருக்கிறார்?"` -> show live database-backed bilingual English + Tamil answer and click **Speak Answer**.
-- **Visual:** Open **Transaction History**, click **Edit** on an entry, fix an amount, save, and refresh the browser to prove SQLite persistence.
+## Scene 4: Financial Integrity, Transaction Correction & Voice Q&A (2:30 – 3:20)
+- **Visual:** Edit the partial-payment sale in **Transaction History** (e.g., Paid ₹700 instead of ₹400) -> open **Invoices** to show the invoice automatically updated to `Received ₹700, Due ₹500`.
+- **Visual:** Ask `"ரவி எவ்வளவு கடன் வாங்கியிருக்கிறார்?"` on Dashboard -> show real SQLite bilingual answer and click **Speak Answer**.
 
-## Scene 5: Reports, Demo Isolation & Closing (3:00 – 3:30)
-- **Visual:** Show **Reports** daily trend chart and **Customer Credit Ledger**.
-- **Narration:** "VoiceLedger runs with zero paid AI APIs via Docker Compose and SQLite. Speak. Record. Understand. Grow."
+## Scene 5: Docker Compose & Closing (3:20 – 3:45)
+- **Narration:** "Runs locally with `docker compose up --build`, SQLite persistence, and zero paid APIs. VoiceLedger — Speak. Record. Understand. Grow."

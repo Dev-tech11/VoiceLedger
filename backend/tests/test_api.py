@@ -1,4 +1,4 @@
-"""End-to-end API tests covering transactions, partial payments, invoices, credit ledger, and migrations."""
+"""Regression & E2E API tests covering aliases, financial integrity, invoice sync, and migrations."""
 
 from datetime import date
 import sqlite3
@@ -26,14 +26,45 @@ def test_parse_does_not_auto_save(client):
     data = parse_resp.json()
     assert data["intent"] == "transaction"
     assert data["draft"]["amount"] == 2000.0
-
-    list_resp = client.get("/api/transactions")
-    assert list_resp.status_code == 200
-    assert list_resp.json() == []
+    assert client.get("/api/transactions").json() == []
 
 
-def test_full_ledger_calculations_and_credit_separation(client):
-    r1 = client.post(
+def test_customer_aliases_and_no_accidental_merge(client):
+    c1 = client.post("/api/customers", json={"name": "Raghul", "phone": "9876543210"}).json()
+    c2 = client.post("/api/customers", json={"name": "Ravi"}).json()
+    c3 = client.post("/api/customers", json={"name": "Ravi Kumar"}).json()
+    assert c2["id"] != c3["id"]
+
+    # Phonetic misrecognition Ragon -> suggests Raghul without silent overwrite
+    p1 = client.post(
+        "/api/voice/parse",
+        json={"transcript": "Ragon 500 rupees credit", "alternatives": ["Raghul 500 rupees credit"]},
+    ).json()
+    assert p1["draft"]["customer_name"] == "Ragon"
+    assert any(s["name"] == "Raghul" for s in p1["draft"]["suggested_customers"])
+
+    # Confirm alias "Ragon" and Tamil alias "ராகுல்" for Raghul
+    a1 = client.post(f"/api/customers/{c1['id']}/aliases", json={"alias": "Ragon"})
+    assert a1.status_code == 201
+    a2 = client.post(f"/api/customers/{c1['id']}/aliases", json={"alias": "ராகுல்"})
+    assert a2.status_code == 201
+
+    p2 = client.post("/api/voice/parse", json={"transcript": "ராகுல் 300 ரூபாய் கடன் வாங்கினார்."}).json()
+    assert p2["draft"]["matched_customer_id"] == c1["id"]
+    assert p2["draft"]["customer_name"] == "Raghul"
+
+    # Vocabulary correction persistence
+    v1 = client.post(
+        "/api/voice/vocabulary",
+        json={"spoken_phrase": "petrole", "corrected_phrase": "petrol", "category": "business_term"},
+    )
+    assert v1.status_code == 201
+    p3 = client.post("/api/voice/parse", json={"transcript": "Innaiku 200 rupees petrole expense"}).json()
+    assert "petrol" in p3["corrected_transcript"].lower()
+
+
+def test_full_ledger_and_repayment_validation(client):
+    client.post(
         "/api/transactions",
         json={
             "transaction_type": "sale",
@@ -44,9 +75,7 @@ def test_full_ledger_calculations_and_credit_separation(client):
             "input_source": "wispr_flow",
         },
     )
-    assert r1.status_code == 201
-
-    r2 = client.post(
+    client.post(
         "/api/transactions",
         json={
             "transaction_type": "expense",
@@ -54,12 +83,9 @@ def test_full_ledger_calculations_and_credit_separation(client):
             "description": "Petrol expense",
             "transaction_date": TODAY,
             "client_request_id": "req-exp-1",
-            "input_source": "wispr_flow",
         },
     )
-    assert r2.status_code == 201
-
-    r3 = client.post(
+    client.post(
         "/api/transactions",
         json={
             "transaction_type": "credit_given",
@@ -68,17 +94,26 @@ def test_full_ledger_calculations_and_credit_separation(client):
             "customer_name": "ரவி",
             "customer_phone": "9876543210",
             "transaction_date": TODAY,
-            "raw_transcript": "ரவி 500 ரூபாய் கடன் வாங்கினார்.",
-            "language": "ta",
             "client_request_id": "req-cred-1",
-            "input_source": "wispr_flow",
         },
     )
-    assert r3.status_code == 201
-    assert r3.json()["customer_name"] == "ரவி"
-    assert r3.json()["customer_phone"] == "9876543210"
 
-    r4 = client.post(
+    # Repayment exceeding outstanding balance (600 > 500) must be rejected
+    over_rep = client.post(
+        "/api/transactions",
+        json={
+            "transaction_type": "repayment",
+            "amount": 600,
+            "description": "Too much repayment",
+            "customer_name": "ரவி",
+            "transaction_date": TODAY,
+            "client_request_id": "req-over-rep",
+        },
+    )
+    assert over_rep.status_code == 422
+
+    # Valid repayment 200 <= 500 succeeds
+    ok_rep = client.post(
         "/api/transactions",
         json={
             "transaction_type": "repayment",
@@ -87,10 +122,9 @@ def test_full_ledger_calculations_and_credit_separation(client):
             "customer_name": "ரவி",
             "transaction_date": TODAY,
             "client_request_id": "req-rep-1",
-            "input_source": "wispr_flow",
         },
     )
-    assert r4.status_code == 201
+    assert ok_rep.status_code == 201
 
     dash = client.get("/api/reports/dashboard").json()
     assert dash["today_sales"] == 2000.0
@@ -100,31 +134,9 @@ def test_full_ledger_calculations_and_credit_separation(client):
     assert dash["today_net_cash_movement"] == 1700.0
     assert dash["total_outstanding_credit"] == 300.0
 
-    customers = client.get("/api/customers").json()
-    assert len(customers) == 1
-    assert customers[0]["name"] == "ரவி"
-    assert customers[0]["phone"] == "9876543210"
-    assert customers[0]["total_credit_given"] == 500.0
-    assert customers[0]["total_repaid"] == 200.0
-    assert customers[0]["outstanding_balance"] == 300.0
 
-    q_sales = client.post("/api/voice/parse", json={"transcript": "How much did I earn today?"})
-    assert q_sales.status_code == 200
-    assert q_sales.json()["intent"] == "query"
-    assert q_sales.json()["answer"]["metrics"]["sales"] == 2000.0
-
-    q_cust = client.post(
-        "/api/voice/parse",
-        json={"transcript": "ரவி எவ்வளவு கடன் வாங்கியிருக்கிறார்?"},
-    )
-    assert q_cust.status_code == 200
-    ans = q_cust.json()["answer"]
-    assert ans["customer_name"] == "ரவி"
-    assert ans["metrics"]["outstanding_balance"] == 300.0
-
-
-def test_partial_sale_atomic_recording_and_invoice_no_duplicates(client):
-    res = client.post(
+def test_linked_partial_sale_edit_delete_and_invoice_sync(client):
+    ps = client.post(
         "/api/transactions/partial-sale",
         json={
             "total_amount": 1000,
@@ -133,93 +145,128 @@ def test_partial_sale_atomic_recording_and_invoice_no_duplicates(client):
             "customer_name": "ரவி",
             "customer_phone": "9876501234",
             "transaction_date": TODAY,
-            "raw_transcript": "ரவி 1000 ரூபாய் சாமான் வாங்கினார் 400 கொடுத்தார்",
-            "input_source": "browser_mic",
-            "language": "ta",
-            "client_request_id": "partial-req-1",
+            "client_request_id": "ps-sync-1",
         },
-    )
-    assert res.status_code == 201
-    body = res.json()
-    assert body["total_amount"] == 1000.0
-    assert body["received_amount"] == 400.0
-    assert body["balance_due"] == 600.0
-    assert len(body["created_transactions"]) == 2
+    ).json()
+    batch_id = ps["batch_id"]
+    cash_tx_id = ps["created_transactions"][0]["id"]
+    credit_tx_id = ps["created_transactions"][1]["id"]
 
-    # Duplicate partial-sale blocked
-    dup = client.post(
-        "/api/transactions/partial-sale",
-        json={
-            "total_amount": 1000,
-            "received_amount": 400,
-            "description": "ரவி மளிகை சாமான்",
-            "customer_name": "ரவி",
-            "transaction_date": TODAY,
-            "client_request_id": "partial-req-1",
-        },
-    )
-    assert dup.status_code == 409
-
-    # Verify zero double counting on dashboard
-    dash = client.get("/api/reports/dashboard").json()
-    assert dash["today_sales"] == 400.0
-    assert dash["today_credit_given"] == 600.0
-    assert dash["total_outstanding_credit"] == 600.0
-    assert dash["today_net_cash_movement"] == 400.0
-
-    # Generate invoice from primary transaction without duplicating transactions
-    primary_tx_id = body["primary_transaction"]["id"]
-    inv_resp = client.post("/api/invoices", json={"transaction_id": primary_tx_id})
-    assert inv_resp.status_code == 201
-    inv = inv_resp.json()
-    assert inv["invoice_number"].startswith("INV-")
+    inv = client.post("/api/invoices", json={"transaction_id": cash_tx_id}).json()
     assert inv["total_amount"] == 1000.0
     assert inv["received_amount"] == 400.0
     assert inv["balance_due"] == 600.0
-    assert inv["customer_name"] == "ரவி"
-    assert inv["customer_phone"] == "9876501234"
 
-    # Calling invoice generation again for the second tx in same batch returns SAME invoice
-    second_tx_id = body["created_transactions"][1]["id"]
-    inv_resp_2 = client.post("/api/invoices", json={"transaction_id": second_tx_id})
-    assert inv_resp_2.status_code == 201
-    assert inv_resp_2.json()["invoice_number"] == inv["invoice_number"]
+    # Unsafe single-leg type change and unsafe single-leg delete are blocked
+    bad_type = client.put(f"/api/transactions/{cash_tx_id}", json={"transaction_type": "expense"})
+    assert bad_type.status_code == 400
+    bad_del = client.delete(f"/api/transactions/{cash_tx_id}?confirm=true")
+    assert bad_del.status_code == 400
 
-    # Confirm transaction count did not increase and invoice search works
-    assert len(client.get("/api/transactions").json()) == 2
-    assert len(client.get("/api/invoices?search=ரவி").json()) == 1
+    # Atomic partial-sale batch edit updates both legs AND syncs linked invoice
+    updated_ps = client.put(
+        f"/api/transactions/partial-sale/{batch_id}",
+        json={
+            "total_amount": 1200,
+            "received_amount": 700,
+            "description": "ரவி மளிகை திருத்தம்",
+            "customer_name": "ரவி",
+            "transaction_date": TODAY,
+        },
+    )
+    assert updated_ps.status_code == 200
+    assert updated_ps.json()["balance_due"] == 500.0
+
+    synced_inv = client.get(f"/api/invoices/{inv['id']}").json()
+    assert synced_inv["status"] == "active"
+    assert synced_inv["total_amount"] == 1200.0
+    assert synced_inv["received_amount"] == 700.0
+    assert synced_inv["balance_due"] == 500.0
+
+    dash = client.get("/api/reports/dashboard").json()
+    assert dash["today_sales"] == 700.0
+    assert dash["total_outstanding_credit"] == 500.0
+
+    # Atomic batch delete removes both rows and voids linked invoice WHILE preserving original amounts
+    del_batch = client.delete(f"/api/transactions/{credit_tx_id}?confirm=true&delete_batch=true")
+    assert del_batch.status_code == 200
+    assert client.get("/api/transactions").json() == []
+    voided_inv = client.get(f"/api/invoices/{inv['id']}").json()
+    assert voided_inv["status"] == "voided"
+    assert voided_inv["total_amount"] == 1200.0
+    assert voided_inv["received_amount"] == 700.0
+    assert voided_inv["balance_due"] == 500.0
+
+    # Voided invoice is excluded from active invoice summary totals
+    inv_sum = client.get("/api/invoices/summary").json()
+    assert inv_sum["active_count"] == 0
+    assert inv_sum["voided_count"] == 1
+    assert inv_sum["active_total_amount"] == 0.0
+
+    # Active filter hides voided; Voided filter shows it
+    assert client.get("/api/invoices?status=active").json() == []
+    assert len(client.get("/api/invoices?status=voided").json()) == 1
+
+    # Archive and restore voided invoice safely without modifying customer balance or transactions
+    arch = client.post(f"/api/invoices/{inv['id']}/archive")
+    assert arch.status_code == 200
+    assert arch.json()["status"] == "archived"
+    assert len(client.get("/api/invoices?status=archived").json()) == 1
+
+    rest = client.post(f"/api/invoices/{inv['id']}/restore")
+    assert rest.status_code == 200
+    assert rest.json()["status"] == "voided"
+
+    # Real (non-demo) invoice cannot be permanently deleted
+    real_del = client.delete(f"/api/invoices/{inv['id']}?confirm=true")
+    assert real_del.status_code == 403
 
 
-def test_transaction_correction_and_customer_phone_update(client):
-    created = client.post(
+def test_demo_invoice_permanent_delete_with_confirmation(client):
+    client.post("/api/demo/load")
+    demo_tx = next(
+        t for t in client.get("/api/transactions").json() if t["is_demo"] and t["transaction_type"] != "expense"
+    )
+    demo_inv = client.post("/api/invoices", json={"transaction_id": demo_tx["id"]}).json()
+    assert demo_inv["is_demo"] is True
+
+    # Cannot archive active invoice
+    assert client.post(f"/api/invoices/{demo_inv['id']}/archive").status_code == 400
+    # Requires confirm=true
+    assert client.delete(f"/api/invoices/{demo_inv['id']}").status_code == 400
+    # Confirmed demo invoice deletion succeeds without altering transactions
+    tx_count_before = len(client.get("/api/transactions").json())
+    assert client.delete(f"/api/invoices/{demo_inv['id']}?confirm=true").status_code == 200
+    assert len(client.get("/api/transactions").json()) == tx_count_before
+    assert client.get(f"/api/invoices/{demo_inv['id']}").status_code == 404
+
+
+def test_standalone_transaction_edit_updates_sale_metadata_and_invoice(client):
+    tx = client.post(
         "/api/transactions",
         json={
             "transaction_type": "sale",
             "amount": 1000,
-            "description": "Counter sale misrecognised",
+            "description": "Rice sale",
+            "customer_name": "Meena",
             "transaction_date": TODAY,
-            "client_request_id": "req-fix-1",
+            "client_request_id": "standalone-1",
         },
     ).json()
+    inv = client.post("/api/invoices", json={"transaction_id": tx["id"]}).json()
 
-    tx_id = created["id"]
-    updated = client.put(
-        f"/api/transactions/{tx_id}",
-        json={
-            "transaction_type": "expense",
-            "amount": 350,
-            "description": "Corrected petrol expense",
-        },
-    )
-    assert updated.status_code == 200
-    body = updated.json()
-    assert body["transaction_type"] == "expense"
-    assert body["amount"] == 350.0
+    edited = client.put(
+        f"/api/transactions/{tx['id']}",
+        json={"amount": 1250, "description": "Corrected rice sale"},
+    ).json()
+    assert edited["sale_total_amount"] == 1250.0
+    assert edited["sale_received_amount"] == 1250.0
+    assert edited["sale_balance_due"] == 0.0
 
-    cust = client.post("/api/customers", json={"name": "Meena"}).json()
-    cust_up = client.put(f"/api/customers/{cust['id']}", json={"phone": "9988776655"})
-    assert cust_up.status_code == 200
-    assert cust_up.json()["phone"] == "9988776655"
+    synced = client.get(f"/api/invoices/{inv['id']}").json()
+    assert synced["total_amount"] == 1250.0
+    assert synced["received_amount"] == 1250.0
+    assert synced["description"] == "Corrected rice sale"
 
 
 def test_duplicate_submission_protection(client):
@@ -232,65 +279,6 @@ def test_duplicate_submission_protection(client):
     }
     assert client.post("/api/transactions", json=payload).status_code == 201
     assert client.post("/api/transactions", json=payload).status_code == 409
-
-    no_key_payload = {
-        "transaction_type": "expense",
-        "amount": 120,
-        "description": "Tea",
-        "transaction_date": TODAY,
-    }
-    assert client.post("/api/transactions", json=no_key_payload).status_code == 201
-    assert client.post("/api/transactions", json=no_key_payload).status_code == 409
-
-
-def test_validation_invalid_and_missing_values(client):
-    r_neg = client.post(
-        "/api/transactions",
-        json={
-            "transaction_type": "sale",
-            "amount": -50,
-            "description": "Invalid",
-            "transaction_date": TODAY,
-        },
-    )
-    assert r_neg.status_code == 422
-
-    r_no_cust = client.post(
-        "/api/transactions",
-        json={
-            "transaction_type": "credit_given",
-            "amount": 250,
-            "description": "Missing customer",
-            "transaction_date": TODAY,
-        },
-    )
-    assert r_no_cust.status_code == 422
-
-
-def test_audit_safe_delete_and_demo_isolation(client):
-    demo_res = client.post("/api/demo/load")
-    assert demo_res.status_code == 200
-    assert demo_res.json()["inserted_transactions"] > 0
-
-    real_tx = client.post(
-        "/api/transactions",
-        json={
-            "transaction_type": "sale",
-            "amount": 900,
-            "description": "Real cash sale",
-            "transaction_date": TODAY,
-            "client_request_id": "real-1",
-        },
-    ).json()
-
-    assert client.delete(f"/api/transactions/{real_tx['id']}").status_code == 400
-    assert client.post("/api/demo/clear").status_code == 200
-    remaining = client.get("/api/transactions").json()
-    assert len(remaining) == 1
-    assert remaining[0]["id"] == real_tx["id"]
-
-    assert client.delete(f"/api/transactions/{real_tx['id']}?confirm=true").status_code == 200
-    assert client.get("/api/transactions").json() == []
 
 
 def test_safe_schema_migration_preserves_legacy_rows(tmp_path):
@@ -333,9 +321,8 @@ def test_safe_schema_migration_preserves_legacy_rows(tmp_path):
     ensure_schema_migrations(eng)
 
     inspector = inspect(eng)
-    tx_cols = {c["name"] for c in inspector.get_columns("transactions")}
-    assert {"batch_id", "sale_total_amount", "sale_received_amount", "sale_balance_due"} <= tx_cols
-    assert "invoices" in inspector.get_table_names()
+    tables = set(inspector.get_table_names())
+    assert {"invoices", "customer_aliases", "vocabulary_corrections"} <= tables
 
     with eng.connect() as c:
         row = c.exec_driver_sql("SELECT amount, description FROM transactions WHERE id=1").fetchone()

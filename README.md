@@ -2,70 +2,35 @@
 
 **Hackathon:** Scaler × Wispr Flow – India Runs on Voice (Round 2)  
 **Theme:** Livelihoods and Small Business  
+**Status:** Unauthenticated local prototype (single-shopkeeper local/Docker deployment; no login or cloud sync).  
+**Public Repository:** `https://github.com/Dev-tech11/VoiceLedger`
 
-VoiceLedger is a voice-first bookkeeping assistant designed for Indian kirana shopkeepers, street vendors, small retailers, and local service providers. Instead of typing into complicated accounting software while serving customers, business owners dictate daily sales, expenses, customer credit, and repayments into VoiceLedger using **Wispr Flow** in **English, Tamil (தமிழ்), or Tanglish**.
-
----
-
-## Core Features
-
-- **Voice-First Wispr Flow Workflow:** Prominent, focusable multiline transcript field compatible with Wispr Flow external dictation on Android and desktop browsers (plus manual typing/paste fallback and optional browser Web Speech fallback where supported). No fake microphone animations or invented Wispr APIs.
-- **Transparent Bilingual Parsing:** Deterministic rule-based parser supporting English, Tamil Unicode (`ரவி 500 ரூபாய் கடன் வாங்கினார்.`), and Tanglish (`Innaiku 500 rupees petrol expense.`) with explicit missing/uncertain field detection.
-- **Mandatory Review & Correction Before Saving:** Every parsed draft must be reviewed and confirmed by the user. Every field (type, amount, description, customer, date) is editable, and accidental duplicate submissions are blocked.
-- **Accurate Credit vs. Cash Separation:**
-  - `credit_given` is recorded as a **customer receivable**, never inflated into cash sales.
-  - `repayment` is cash received that **reduces** the customer's outstanding balance.
-  - `Net Recorded Cash Movement = Sales + Repayments − Expenses` (explicitly distinguished from accounting profit).
-- **Database-Derived Dashboard, History, Ledger & Reports:** All totals, charts, and voice-based answers query saved SQLite records directly.
-- **Clearly Labelled Demo Mode:** Starts with a clean empty state (`₹0`) and provides one-click `[DEMO]` sample data loading and removal without mixing unlabelled demo records with real shopkeeper entries.
-
-> **Out of Scope:** Inventory/stock management and product catalogues are intentionally excluded in this Round 2 prototype.
+VoiceLedger is a voice-first bookkeeping and invoicing assistant for Indian kirana shopkeepers, street vendors, small retailers, and local service providers. Merchants speak or dictate daily sales, expenses, partial payments, customer credit, and repayments in **English (`en-IN`), Tamil (`ta-IN`), or Tanglish** using the built-in Dashboard microphone or **Wispr Flow**.
 
 ---
 
-## Project Structure
+## Core Capabilities
 
-```text
-├── backend/
-│   ├── app/
-│   │   ├── main.py            # FastAPI entrypoint & SQLite init
-│   │   ├── config.py          # Zero-secret environment configuration
-│   │   ├── database.py        # SQLAlchemy engine & session management
-│   │   ├── models.py          # Customer, Transaction, AppSetting ORM models
-│   │   ├── schemas.py         # Pydantic v2 validation schemas
-│   │   ├── parser.py          # Transparent English/Tamil/Tanglish parser
-│   │   ├── query_engine.py    # Live SQLite summaries, credit ledger & voice QA
-│   │   ├── seed_demo.py       # Clearly labelled [DEMO] sample data loader/cleaner
-│   │   └── routers/           # health, voice, transactions, customers, reports, settings
-│   ├── tests/
-│   │   ├── conftest.py
-│   │   ├── test_parser.py
-│   │   └── test_api.py
-│   ├── Dockerfile
-│   └── requirements.txt
-├── frontend/
-│   ├── src/
-│   │   ├── api/client.ts
-│   │   ├── context/AppContext.tsx
-│   │   ├── components/
-│   │   └── pages/             # Dashboard, Voice, Review, Saved, Ledger, History, Reports, Settings
-│   ├── Dockerfile
-│   ├── nginx.conf
-│   └── package.json
-├── docs/
-│   ├── ARCHITECTURE.md
-│   ├── DEMO_SCRIPT.md
-│   └── PITCH_DECK.md
-├── docker-compose.yml
-├── .env.example
-└── README.md
-```
+- **Voice-First Dashboard:** Large circular microphone button above the fold triggering real browser `SpeechRecognition` (`en-IN` / `ta-IN` with interim results, multiple speech alternatives, and duplicate-word filtering) alongside a focused **Wispr Flow** multiline transcript box. Both paths use the exact same processing and review pipeline.
+- **Smart Correction & Bilingual Customer Identity:**
+  - Phonetic & Tamil-to-Latin cross-script suggestions (e.g., `"Ragon"` suggests `"Raghul"`; `"ராகுல்"` suggests `"Raghul"` without silently overwriting customer identity).
+  - Optional persistent confirmed aliases (`customer_aliases`) and remembered vocabulary corrections (`vocabulary_corrections`) saved only after explicit user confirmation.
+  - Currency-prioritized parser (`"Ravi bought 2 kg rice for 120 rupees"` extracts `₹120`, not `2`), Indian numbers (`1,25,000`, `1.5 lakh`, `இரண்டாயிரத்து ஐநூறு`), and ambiguity clarification (`"Ravi 200 rupees"` prompts for transaction type).
+- **Mandatory Review, Financial Integrity & Duplicate Protection:**
+  - Every transaction passes through an editable Review screen (`Confirm & Save`) with UUID `client_request_id` idempotency.
+  - Atomic partial-payment sales (`sale` cash leg + `credit_given` receivable leg without double counting), linked batch edit/delete protection, and repayment validation against outstanding credit.
+- **Voice-to-Invoice, Tamil PDF & WhatsApp Sharing:**
+  - Persistent sequential invoices (`INV-YYYYMMDD-0001`) linked to saved transactions—automatically synchronized or voided when linked transactions are edited or deleted.
+  - Multi-page A4 PDF preview, download, print, and Web Share API sharing (with automatic PDF download + `wa.me` chat fallback when native file sharing or popups are blocked), plus Android Chrome single-contact picker (`navigator.contacts.select`).
+- **Clearly Labelled Demo Mode:** Starts cleanly at `₹0` and isolates `[DEMO]` sample entries from real shopkeeper records.
+
+> **Out of Scope:** Inventory/stock management, GST tax filing, multi-user authentication, and paid WhatsApp/LLM APIs.
 
 ---
 
-## Quick Start with Docker Compose (Recommended)
+## Startup with Docker Compose
 
-VoiceLedger starts cleanly **without a `.env` file or any external API keys**:
+VoiceLedger starts without any `.env` file or paid API keys:
 
 ```bash
 docker compose up --build
@@ -74,9 +39,9 @@ docker compose up --build
 - **Frontend UI:** `http://localhost:5173`
 - **Backend API:** `http://localhost:8000`
 - **Health Check:** `http://localhost:8000/api/health`
-- **Persistent SQLite Volume:** `voiceledger_data` mounted at `/app/data/voiceledger.db`
+- **Persistent SQLite Volume:** `voiceledger_data` (`/app/data/voiceledger.db`)
 
-To stop without losing saved data:
+Stop without removing saved SQLite records:
 ```bash
 docker compose down
 ```
@@ -85,75 +50,50 @@ docker compose down
 
 ## Local Development Setup (Without Docker)
 
-### Prerequisites
-- Python 3.11+
-- Node.js 20+ and npm
-
-### 1. Start the Backend (FastAPI + SQLite)
+### Backend (FastAPI + SQLite)
 ```bash
 cd backend
 python -m venv .venv
-# Windows PowerShell:
-.\.venv\Scripts\Activate.ps1
-# macOS/Linux:
-# source .venv/bin/activate
-
+.\.venv\Scripts\Activate.ps1   # Windows PowerShell (or: source .venv/bin/activate on macOS/Linux)
 pip install -r requirements.txt
 uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
-### 2. Start the Frontend (React + Vite + Tailwind)
+### Frontend (React + Vite + Tailwind)
 ```bash
 cd frontend
 npm install
 npm run dev
 ```
-Open `http://localhost:5173` in desktop Chrome or Android Chrome.
+
+---
+
+## Accessing VoiceLedger from an Android Phone
+
+**Important:** `http://localhost:5173` on an Android phone points to the *phone itself*, not your laptop.
+
+1. Connect your laptop and Android phone to the same Wi-Fi network (or use USB debugging `adb reverse tcp:5173 tcp:5173`).
+2. When using LAN Wi-Fi, open the laptop's LAN IP printed by Vite (e.g., `http://192.168.x.x:5173`).
+3. **Browser Microphone / Contact Picker Note:** Android Chrome restricts `SpeechRecognition` and `navigator.contacts` to secure contexts (`https://` or `http://localhost`). For full Android Chrome mic & Contact Picker testing against a laptop server, use `adb reverse tcp:5173 tcp:5173` and open `http://localhost:5173` on the phone, or serve over HTTPS. **Wispr Flow dictation** into the multiline text field works over plain LAN HTTP as well.
 
 ---
 
 ## Running Tests & Builds
 
-### Backend Unit & API Tests
 ```bash
+# Backend unit & API regression suite
 cd backend
 .\.venv\Scripts\pytest.exe -v
-```
 
-### Frontend Production Build
-```bash
+# Frontend TypeScript check + production build
 cd frontend
 npm run build
 ```
 
 ---
 
-## Optional Environment Variables
+## Known Limitations & Deployment Notes (Honest Disclosure)
 
-See `.env.example` for all supported overrides. None are required for initial startup:
-
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| `APP_NAME` | `VoiceLedger` | Application display name |
-| `APP_ENV` | `development` | Runtime environment label |
-| `DATABASE_URL` | `sqlite:///./data/voiceledger.db` | SQLAlchemy database URL |
-| `CORS_ORIGINS` | `http://localhost:5173,...` | Allowed frontend origins |
-| `VITE_API_BASE_URL` | `""` (empty, uses proxy) | Optional explicit API base URL |
-| `VITE_PROXY_TARGET` | `http://127.0.0.1:8000` | Vite dev server `/api` proxy target |
-
----
-
-## Wispr Flow Demo Flow (Manual Testing)
-
-1. Open **Voice Assistant** (`http://localhost:5173`).
-2. Tap **Focus Input Box** (or tap inside the multiline transcript box).
-3. Activate **Wispr Flow** on your device and speak:
-   - `"Today sales 2000 rupees."`
-   - `"Innaiku 500 rupees petrol expense."`
-   - `"ரவி 500 ரூபாய் கடன் வாங்கினார்."`
-   - `"Ravi paid back 200 rupees."`
-4. Tap **Interpret Transcript**, verify/edit any field on the **Transaction Review** screen, and tap **Confirm & Save**.
-5. Ask questions in Voice Assistant:
-   - `"How much did I earn today?"`
-   - `"ரவி எவ்வளவு கடன் வாங்கியிருக்கிறார்?"`
-6. Check **Dashboard**, **Customer Ledger**, **Transaction History** (edit/correction), and **Reports**.
+- **Local Prototype & Storage:** VoiceLedger is an unauthenticated local-first prototype using persistent SQLite (`voiceledger_data` Docker volume at `/app/data/voiceledger.db`). Standard serverless platforms with ephemeral filesystems (such as standard Vercel Functions) do not provide durable local SQLite storage across invocations and are omitted until paired with an external managed database and user authentication.
+- **Speech Recognition:** Browser `SpeechRecognition` quality depends on Chrome/device microphone and internet connectivity; mixed Tamil-English speech is never 100% accurate, which is why VoiceLedger preserves original transcripts and requires review before saving.
+- **WhatsApp Sharing:** Desktop WhatsApp web links cannot attach a PDF file automatically via URL; VoiceLedger downloads the PDF and opens `wa.me` with a pre-filled summary so the merchant attaches the file manually.

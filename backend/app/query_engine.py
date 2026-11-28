@@ -1,4 +1,4 @@
-"""Database-derived ledger calculations, customer balances, and voice query answers."""
+"""Database-derived ledger calculations, customer balances, invoice sync, and voice query answers."""
 
 from __future__ import annotations
 
@@ -6,10 +6,10 @@ from collections import defaultdict
 from datetime import date, timedelta
 from typing import Optional
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from app.models import Customer, Transaction, TransactionType
+from app.models import Customer, CustomerAlias, Invoice, Transaction, TransactionType
 from app.parser import classify_query, normalize_name
 from app.schemas import (
     CustomerDetail,
@@ -53,7 +53,7 @@ def get_or_create_customer(
     customer_phone: Optional[str] = None,
     is_demo: bool = False,
 ) -> Optional[Customer]:
-    """Resolve an existing customer by ID or normalized name, or create one."""
+    """Resolve an existing customer by ID, exact normalized name, or confirmed alias; never fuzzy-merge."""
     clean_phone = customer_phone.strip() if customer_phone and customer_phone.strip() else None
 
     if customer_id is not None:
@@ -74,6 +74,13 @@ def get_or_create_customer(
             existing.phone = clean_phone
         return existing
 
+    # Check confirmed customer aliases
+    alias_row = db.scalar(select(CustomerAlias).where(CustomerAlias.normalized_alias == norm))
+    if alias_row and alias_row.customer:
+        if clean_phone and not alias_row.customer.phone:
+            alias_row.customer.phone = clean_phone
+        return alias_row.customer
+
     created = Customer(
         name=clean_name,
         normalized_name=norm,
@@ -85,10 +92,122 @@ def get_or_create_customer(
     return created
 
 
+def get_customer_outstanding_balance(
+    db: Session,
+    customer_id: int,
+    exclude_transaction_id: Optional[int] = None,
+) -> float:
+    """Compute customer's exact current outstanding credit balance from active transactions."""
+    stmt = select(Transaction).where(
+        Transaction.customer_id == customer_id,
+        Transaction.is_deleted.is_(False),
+    )
+    if exclude_transaction_id is not None:
+        stmt = stmt.where(Transaction.id != exclude_transaction_id)
+    txs = db.scalars(stmt).all()
+    credit_given = sum(
+        tx.amount for tx in txs if tx.transaction_type == TransactionType.CREDIT_GIVEN.value
+    )
+    repaid = sum(
+        tx.amount for tx in txs if tx.transaction_type == TransactionType.REPAYMENT.value
+    )
+    return round(credit_given - repaid, 2)
+
+
+def sync_invoices_for_transaction_or_batch(
+    db: Session,
+    tx: Transaction,
+) -> None:
+    """Keep linked invoices synchronized when transactions or partial-sale batches are edited/deleted."""
+    conditions = [Invoice.transaction_id == tx.id]
+    if tx.batch_id:
+        conditions.append(Invoice.batch_id == tx.batch_id)
+
+    linked_invoices = db.scalars(select(Invoice).where(or_(*conditions))).all()
+    if not linked_invoices:
+        return
+
+    if tx.batch_id:
+        batch_rows = db.scalars(
+            select(Transaction).where(
+                Transaction.batch_id == tx.batch_id,
+                Transaction.is_deleted.is_(False),
+            )
+        ).all()
+        if not batch_rows:
+            for inv in linked_invoices:
+                if inv.status != "archived":
+                    inv.status = "voided"
+                inv.sync_note = "Voided: linked partial-payment transactions were deleted (original amounts preserved)."
+            return
+
+        cash_amt = round(
+            sum(r.amount for r in batch_rows if r.transaction_type == TransactionType.SALE.value),
+            2,
+        )
+        credit_amt = round(
+            sum(r.amount for r in batch_rows if r.transaction_type == TransactionType.CREDIT_GIVEN.value),
+            2,
+        )
+        total_amt = round(cash_amt + credit_amt, 2)
+        rep = batch_rows[0]
+        cust_name = (rep.customer.name if rep.customer else rep.customer_name_snapshot) or "Walk-in Customer"
+        cust_phone = rep.customer.phone if rep.customer else None
+
+        for inv in linked_invoices:
+            inv.status = "active"
+            inv.customer_id = rep.customer_id
+            inv.customer_name = cust_name
+            inv.customer_phone = cust_phone
+            inv.invoice_date = rep.transaction_date
+            inv.total_amount = total_amt
+            inv.received_amount = cash_amt
+            inv.balance_due = credit_amt
+            inv.sync_note = "Synced with updated partial-payment ledger entries."
+        return
+
+    # Single standalone transaction
+    if tx.is_deleted:
+        for inv in linked_invoices:
+            if inv.status != "archived":
+                inv.status = "voided"
+            inv.sync_note = f"Voided: linked transaction #{tx.id} was deleted (original amounts preserved)."
+        return
+
+    if tx.transaction_type == TransactionType.EXPENSE.value:
+        for inv in linked_invoices:
+            inv.status = "voided"
+            inv.sync_note = f"Voided: transaction #{tx.id} was corrected to an expense."
+        return
+
+    total_amt = round(tx.sale_total_amount if tx.sale_total_amount is not None else tx.amount, 2)
+    if tx.sale_received_amount is not None:
+        received_amt = round(tx.sale_received_amount, 2)
+    elif tx.transaction_type in (TransactionType.SALE.value, TransactionType.REPAYMENT.value):
+        received_amt = round(tx.amount, 2)
+    else:
+        received_amt = 0.0
+    balance_due = round(max(0.0, total_amt - received_amt), 2)
+    cust_name = (tx.customer.name if tx.customer else tx.customer_name_snapshot) or "Walk-in Customer"
+    cust_phone = tx.customer.phone if tx.customer else None
+
+    for inv in linked_invoices:
+        inv.status = "active"
+        inv.customer_id = tx.customer_id
+        inv.customer_name = cust_name
+        inv.customer_phone = cust_phone
+        inv.description = tx.description
+        inv.invoice_date = tx.transaction_date
+        inv.total_amount = total_amt
+        inv.received_amount = received_amt
+        inv.balance_due = balance_due
+        inv.sync_note = f"Synced with edited transaction #{tx.id}."
+
+
 def compute_customer_summaries(
     db: Session, search: Optional[str] = None
 ) -> list[CustomerSummary]:
-    """Compute credit given, repayments received, and outstanding balance per customer."""
+    """Compute credit given, repayments received, aliases, and outstanding balance per customer."""
     customers = db.scalars(select(Customer).order_by(Customer.name.asc())).all()
     txs = db.scalars(
         select(Transaction).where(
@@ -96,19 +215,26 @@ def compute_customer_summaries(
             Transaction.customer_id.is_not(None),
         )
     ).all()
+    aliases = db.scalars(select(CustomerAlias)).all()
 
     by_customer: dict[int, list[Transaction]] = defaultdict(list)
     for tx in txs:
         if tx.customer_id is not None:
             by_customer[tx.customer_id].append(tx)
 
+    aliases_by_cust: dict[int, list[str]] = defaultdict(list)
+    for al in aliases:
+        aliases_by_cust[al.customer_id].append(al.alias)
+
     search_norm = normalize_name(search) if search else None
     summaries: list[CustomerSummary] = []
 
     for cust in customers:
+        cust_aliases = aliases_by_cust.get(cust.id, [])
         if search_norm:
             phone_match = bool(cust.phone and search_norm in cust.phone.lower())
-            if search_norm not in cust.normalized_name and not phone_match:
+            alias_match = any(search_norm in a.lower() for a in cust_aliases)
+            if search_norm not in cust.normalized_name and not phone_match and not alias_match:
                 continue
         cust_txs = by_customer.get(cust.id, [])
         credit_given = sum(
@@ -126,6 +252,7 @@ def compute_customer_summaries(
                 name=cust.name,
                 phone=cust.phone,
                 notes=cust.notes,
+                aliases=cust_aliases,
                 is_demo=cust.is_demo,
                 total_credit_given=round(credit_given, 2),
                 total_repaid=round(repaid, 2),
@@ -150,6 +277,7 @@ def get_customer_detail(db: Session, customer_id: int) -> Optional[CustomerDetai
         .where(Transaction.customer_id == customer_id, Transaction.is_deleted.is_(False))
         .order_by(Transaction.transaction_date.desc(), Transaction.id.desc())
     ).all()
+    cust_aliases = [al.alias for al in cust.aliases]
 
     credit_given = sum(
         tx.amount for tx in txs if tx.transaction_type == TransactionType.CREDIT_GIVEN.value
@@ -164,6 +292,7 @@ def get_customer_detail(db: Session, customer_id: int) -> Optional[CustomerDetai
         name=cust.name,
         phone=cust.phone,
         notes=cust.notes,
+        aliases=cust_aliases,
         is_demo=cust.is_demo,
         total_credit_given=round(credit_given, 2),
         total_repaid=round(repaid, 2),
@@ -330,6 +459,12 @@ def answer_business_query(
         if not matched_customer:
             norm = normalize_name(cname)
             matched_customer = db.scalar(select(Customer).where(Customer.normalized_name == norm))
+        if not matched_customer:
+            alias_row = db.scalar(
+                select(CustomerAlias).where(CustomerAlias.normalized_alias == normalize_name(cname))
+            )
+            if alias_row:
+                matched_customer = alias_row.customer
         if not matched_customer:
             all_custs = db.scalars(select(Customer)).all()
             for c in all_custs:

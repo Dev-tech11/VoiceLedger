@@ -99,8 +99,8 @@ export const ReportsPage: React.FC = () => {
           </button>
         </div>
 
-        <div className="grid grid-cols-2 gap-3">
-          <div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="min-w-0">
             <label htmlFor="report-start" className="block text-[11px] font-semibold text-ink-muted mb-1">
               From
             </label>
@@ -112,7 +112,7 @@ export const ReportsPage: React.FC = () => {
               className="input-field py-2 text-xs min-h-[38px]"
             />
           </div>
-          <div>
+          <div className="min-w-0">
             <label htmlFor="report-end" className="block text-[11px] font-semibold text-ink-muted mb-1">
               To
             </label>

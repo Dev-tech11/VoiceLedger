@@ -1,4 +1,4 @@
-"""Invoice generation and persistent searchable invoice history endpoints."""
+"""Invoice generation, filtering, lifecycle management (archive/restore/demo-delete), and active totals."""
 
 from datetime import date
 from typing import Optional
@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models import AppSetting, Invoice, Transaction
 from app.query_engine import get_or_create_customer
-from app.schemas import InvoiceCreate, InvoiceOut
+from app.schemas import InvoiceCreate, InvoiceOut, InvoiceSummary
 
 router = APIRouter(prefix="/api/invoices", tags=["invoices"])
 
@@ -33,13 +33,30 @@ def _next_invoice_number(db: Session, inv_date: date) -> str:
 def list_invoices(
     search: Optional[str] = Query(default=None),
     customer_id: Optional[int] = Query(default=None),
+    status_filter: Optional[str] = Query(
+        default=None,
+        alias="status",
+        description="Filter by active, voided, archived, or all",
+    ),
+    include_voided: bool = Query(default=True),
     limit: int = Query(default=200, ge=1, le=500),
     db: Session = Depends(get_db),
 ):
-    """List persistent generated invoices with optional search."""
+    """List persistent generated invoices with status and search filters."""
     stmt = select(Invoice)
     if customer_id is not None:
         stmt = stmt.where(Invoice.customer_id == customer_id)
+
+    if status_filter and status_filter != "all":
+        if status_filter not in ("active", "voided", "archived"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid status filter. Use active, voided, archived, or all.",
+            )
+        stmt = stmt.where(Invoice.status == status_filter)
+    elif not include_voided:
+        stmt = stmt.where(Invoice.status == "active")
+
     if search and search.strip():
         pattern = f"%{search.strip()}%"
         stmt = stmt.where(
@@ -52,6 +69,24 @@ def list_invoices(
         )
     stmt = stmt.order_by(Invoice.invoice_date.desc(), Invoice.id.desc()).limit(limit)
     return list(db.scalars(stmt).all())
+
+
+@router.get("/summary", response_model=InvoiceSummary)
+def get_invoice_summary(db: Session = Depends(get_db)):
+    """Compute invoice counts and active financial totals (excluding voided and archived invoices)."""
+    all_invoices = list(db.scalars(select(Invoice)).all())
+    active = [inv for inv in all_invoices if inv.status == "active"]
+    voided = [inv for inv in all_invoices if inv.status == "voided"]
+    archived = [inv for inv in all_invoices if inv.status == "archived"]
+
+    return InvoiceSummary(
+        active_count=len(active),
+        voided_count=len(voided),
+        archived_count=len(archived),
+        active_total_amount=round(sum(inv.total_amount for inv in active), 2),
+        active_received_amount=round(sum(inv.received_amount for inv in active), 2),
+        active_balance_due=round(sum(inv.balance_due for inv in active), 2),
+    )
 
 
 @router.get("/by-transaction/{transaction_id}", response_model=InvoiceOut)
@@ -78,6 +113,71 @@ def get_invoice(invoice_id: int, db: Session = Depends(get_db)):
     return inv
 
 
+@router.post("/{invoice_id}/archive", response_model=InvoiceOut)
+def archive_voided_invoice(invoice_id: int, db: Session = Depends(get_db)):
+    """Archive a voided invoice without modifying transactions or customer balances."""
+    inv = db.get(Invoice, invoice_id)
+    if not inv:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice not found.")
+    if inv.status != "voided":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only voided invoices can be archived.",
+        )
+    inv.status = "archived"
+    inv.sync_note = (
+        inv.sync_note or "Voided invoice archived for audit history."
+    )
+    db.commit()
+    db.refresh(inv)
+    return inv
+
+
+@router.post("/{invoice_id}/restore", response_model=InvoiceOut)
+def restore_archived_invoice(invoice_id: int, db: Session = Depends(get_db)):
+    """Restore an archived invoice back to Voided status without changing balances."""
+    inv = db.get(Invoice, invoice_id)
+    if not inv:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice not found.")
+    if inv.status != "archived":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only archived invoices can be restored.",
+        )
+    inv.status = "voided"
+    db.commit()
+    db.refresh(inv)
+    return inv
+
+
+@router.delete("/{invoice_id}")
+def delete_demo_invoice(
+    invoice_id: int,
+    confirm: bool = Query(default=False),
+    db: Session = Depends(get_db),
+):
+    """Permanently delete ONLY explicitly marked demo/test invoices with confirmation."""
+    if not confirm:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Explicit confirmation (?confirm=true) is required before deleting a demo invoice.",
+        )
+    inv = db.get(Invoice, invoice_id)
+    if not inv:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice not found.")
+    if not inv.is_demo:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                "Permanent deletion is only allowed for explicitly marked demo/test invoices. "
+                "Use Archive for voided business invoices."
+            ),
+        )
+    db.delete(inv)
+    db.commit()
+    return {"status": "deleted", "id": invoice_id}
+
+
 @router.post("", response_model=InvoiceOut, status_code=status.HTTP_201_CREATED)
 def create_or_get_invoice(payload: InvoiceCreate, db: Session = Depends(get_db)):
     """Generate a persistent invoice from a saved transaction without creating duplicate transactions."""
@@ -101,15 +201,15 @@ def create_or_get_invoice(payload: InvoiceCreate, db: Session = Depends(get_db))
         if not existing_inv and tx.batch_id:
             existing_inv = db.scalar(select(Invoice).where(Invoice.batch_id == tx.batch_id))
         if existing_inv:
-            # Allow enriching customer name/phone on existing invoice without creating duplicates
-            if payload.customer_name and payload.customer_name.strip():
-                existing_inv.customer_name = payload.customer_name.strip()
-            if payload.customer_phone is not None:
-                existing_inv.customer_phone = payload.customer_phone.strip() or None
-            if payload.description and payload.description.strip():
-                existing_inv.description = payload.description.strip()
-            db.commit()
-            db.refresh(existing_inv)
+            if existing_inv.status == "active":
+                if payload.customer_name and payload.customer_name.strip():
+                    existing_inv.customer_name = payload.customer_name.strip()
+                if payload.customer_phone is not None:
+                    existing_inv.customer_phone = payload.customer_phone.strip() or None
+                if payload.description and payload.description.strip():
+                    existing_inv.description = payload.description.strip()
+                db.commit()
+                db.refresh(existing_inv)
             return existing_inv
 
     if tx is not None:
@@ -164,6 +264,7 @@ def create_or_get_invoice(payload: InvoiceCreate, db: Session = Depends(get_db))
             received_amount=received_amt,
             balance_due=balance_due,
             raw_transcript=tx.raw_transcript,
+            status="active",
             is_demo=tx.is_demo,
         )
     else:
@@ -204,6 +305,7 @@ def create_or_get_invoice(payload: InvoiceCreate, db: Session = Depends(get_db))
             received_amount=received_amt,
             balance_due=balance_due,
             raw_transcript=None,
+            status="active",
             is_demo=False,
         )
 

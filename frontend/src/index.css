@@ -9,6 +9,10 @@
     background-color: #f8f6ef;
   }
 
+  body {
+    overflow-x: hidden;
+  }
+
   button,
   input,
   select,
@@ -17,22 +21,24 @@
   }
 }
 
-.card-surface {
-  @apply bg-white rounded-2xl border border-[#E4E7E1] shadow-card;
-}
+@layer components {
+  .card-surface {
+    @apply bg-white rounded-2xl border border-[#E4E7E1] shadow-card;
+  }
 
-.btn-primary {
-  @apply inline-flex items-center justify-center gap-2 rounded-xl bg-forest px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-forest-dark focus:outline-none focus:ring-2 focus:ring-forest/40 disabled:cursor-not-allowed disabled:opacity-60 min-h-[44px];
-}
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl bg-forest px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-forest-dark focus:outline-none focus:ring-2 focus:ring-forest/40 disabled:cursor-not-allowed disabled:opacity-60 min-h-[44px];
+  }
 
-.btn-secondary {
-  @apply inline-flex items-center justify-center gap-2 rounded-xl border border-[#D4DBD6] bg-white px-4 py-2.5 text-sm font-semibold text-ink transition-colors hover:bg-ivory focus:outline-none focus:ring-2 focus:ring-forest/25 disabled:cursor-not-allowed disabled:opacity-60 min-h-[44px];
-}
+  .btn-secondary {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl border border-[#D4DBD6] bg-white px-4 py-2.5 text-sm font-semibold text-ink transition-colors hover:bg-ivory focus:outline-none focus:ring-2 focus:ring-forest/25 disabled:cursor-not-allowed disabled:opacity-60 min-h-[44px];
+  }
 
-.btn-mint {
-  @apply inline-flex items-center justify-center gap-2 rounded-xl border border-mint-border bg-mint px-4 py-2.5 text-sm font-semibold text-forest transition-colors hover:bg-[#dceee4] focus:outline-none focus:ring-2 focus:ring-forest/25 min-h-[44px];
-}
+  .btn-mint {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl border border-mint-border bg-mint px-4 py-2.5 text-sm font-semibold text-forest transition-colors hover:bg-[#dceee4] focus:outline-none focus:ring-2 focus:ring-forest/25 min-h-[44px];
+  }
 
-.input-field {
-  @apply w-full rounded-xl border border-[#D4DBD6] bg-white px-3.5 py-2.5 text-sm text-ink placeholder:text-ink-muted/70 focus:border-forest focus:outline-none focus:ring-2 focus:ring-forest/20 min-h-[44px];
+  .input-field {
+    @apply w-full rounded-xl border border-[#D4DBD6] bg-white px-3.5 py-2.5 text-sm text-ink placeholder:text-ink-muted/70 focus:border-forest focus:outline-none focus:ring-2 focus:ring-forest/20 min-h-[44px];
+  }
 }

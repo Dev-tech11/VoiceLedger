@@ -1,10 +1,14 @@
 import React, { useRef, useState } from "react";
 import {
+  AlertTriangle,
+  Archive,
   CheckCircle2,
   Contact,
   Download,
+  ExternalLink,
   MessageCircle,
   Printer,
+  RotateCcw,
   Share2,
   X,
 } from "lucide-react";
@@ -38,8 +42,12 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
   const [customerPhone, setCustomerPhone] = useState(initialInvoice.customer_phone || "");
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [fallbackWaUrl, setFallbackWaUrl] = useState<string | null>(null);
+
+  const isActive = invoice.status === "active";
 
   const persistConfirmedContact = async (): Promise<Invoice> => {
+    if (!isActive) return invoice;
     const needsSync =
       customerName.trim() !== invoice.customer_name ||
       customerPhone.trim() !== (invoice.customer_phone || "");
@@ -57,6 +65,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
   };
 
   const handlePickContact = async () => {
+    if (!isActive) return;
     try {
       const picked = await pickSinglePhoneContact();
       if (picked) {
@@ -65,7 +74,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
         setStatusMsg("Contact selected. Review details below before sharing.");
       }
     } catch {
-      setStatusMsg("Contact picker was cancelled or unavailable. Enter phone manually.");
+      setStatusMsg("Contact picker cancelled or unavailable. Enter phone manually.");
     }
   };
 
@@ -73,10 +82,15 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
     if (!docRef.current) return;
     setBusy(true);
     setStatusMsg(null);
+    setFallbackWaUrl(null);
     try {
       const latest = await persistConfirmedContact();
       await downloadInvoicePdf(docRef.current, latest.invoice_number);
-      setStatusMsg(`Downloaded ${latest.invoice_number}.pdf`);
+      setStatusMsg(
+        isActive
+          ? `Downloaded ${latest.invoice_number}.pdf`
+          : `Downloaded ${latest.invoice_number}.pdf (with VOIDED watermark)`
+      );
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : "Could not generate PDF.");
     } finally {
@@ -90,9 +104,10 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
   };
 
   const handleShare = async () => {
-    if (!docRef.current) return;
+    if (!docRef.current || !isActive) return;
     setBusy(true);
     setStatusMsg(null);
+    setFallbackWaUrl(null);
     try {
       const latest = await persistConfirmedContact();
       const pdfFile = await createInvoicePdfFile(docRef.current, latest.invoice_number);
@@ -109,28 +124,64 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
         canShare?: (data: ShareData) => boolean;
       };
 
+      let sharedNative = false;
       if (typeof nav.share === "function" && nav.canShare?.({ files: [pdfFile] })) {
-        await nav.share({
-          title: `Invoice ${latest.invoice_number}`,
-          text: summaryText,
-          files: [pdfFile],
-        });
-        setStatusMsg("Shared invoice PDF via system share sheet.");
-      } else {
-        // Download PDF + open WhatsApp chat with prepared message for manual PDF attachment
+        try {
+          await nav.share({
+            title: `Invoice ${latest.invoice_number}`,
+            text: summaryText,
+            files: [pdfFile],
+          });
+          sharedNative = true;
+          setStatusMsg("Opened device share sheet with PDF invoice attached.");
+        } catch (shareErr) {
+          if (shareErr instanceof Error && shareErr.name === "AbortError") {
+            setStatusMsg("Share cancelled.");
+            return;
+          }
+        }
+      }
+
+      if (!sharedNative) {
         await downloadInvoicePdf(docRef.current, latest.invoice_number);
         const waUrl = buildWhatsAppUrl(customerPhone, summaryText);
-        window.open(waUrl, "_blank", "noopener,noreferrer");
-        setStatusMsg(
-          `Downloaded ${latest.invoice_number}.pdf and opened WhatsApp with your prepared summary. Attach the downloaded PDF in WhatsApp.`
-        );
+        setFallbackWaUrl(waUrl);
+        const opened = window.open(waUrl, "_blank", "noopener,noreferrer");
+        if (opened) {
+          setStatusMsg(
+            `Downloaded ${latest.invoice_number}.pdf and opened WhatsApp with your prepared summary. Attach the downloaded PDF in chat to send.`
+          );
+        } else {
+          setStatusMsg(
+            `Downloaded ${latest.invoice_number}.pdf. Popup was blocked by the browser — tap "Open WhatsApp Chat" below to open WhatsApp manually.`
+          );
+        }
       }
     } catch (err) {
-      if (err instanceof Error && err.name === "AbortError") {
-        setStatusMsg("Share cancelled.");
-      } else {
-        setStatusMsg(err instanceof Error ? err.message : "Could not share invoice.");
-      }
+      setStatusMsg(err instanceof Error ? err.message : "Could not prepare share.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleArchiveToggle = async () => {
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      const updated =
+        invoice.status === "voided"
+          ? await api.archiveInvoice(invoice.id)
+          : await api.restoreInvoice(invoice.id);
+      setInvoice(updated);
+      onUpdated?.(updated);
+      bumpDataVersion();
+      setStatusMsg(
+        updated.status === "archived"
+          ? "Voided invoice moved to Archived."
+          : "Archived invoice restored to Voided."
+      );
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : "Could not update invoice status.");
     } finally {
       setBusy(false);
     }
@@ -143,15 +194,23 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
       aria-modal="true"
     >
       <div className="bg-ivory rounded-2xl border border-[#DCE2DD] shadow-2xl w-full max-w-3xl max-h-[92vh] overflow-y-auto print:shadow-none print:border-0 print:max-h-none print:bg-white">
-        {/* Modal Header (hidden on print) */}
         <div className="sticky top-0 z-10 bg-white border-b border-[#ECEEE9] px-5 py-3.5 flex items-center justify-between gap-3 print:hidden">
-          <div>
-            <h2 className="text-base font-bold text-ink">
-              Invoice {invoice.invoice_number}
-            </h2>
-            <p className="text-xs text-ink-muted">
-              PDF preview, download, print, and WhatsApp sharing
-            </p>
+          <div className="flex items-center gap-2">
+            <div>
+              <h2 className="text-base font-bold text-ink">
+                Invoice {invoice.invoice_number}
+              </h2>
+              <p className="text-xs text-ink-muted">
+                {isActive
+                  ? "PDF preview, download, print, and WhatsApp sharing"
+                  : "Cancelled audit record — payment and sharing actions are disabled"}
+              </p>
+            </div>
+            {invoice.status !== "active" && (
+              <span className="rounded-full bg-red-100 border border-red-200 px-2.5 py-0.5 text-[11px] font-bold text-red-800 uppercase">
+                {invoice.status}
+              </span>
+            )}
           </div>
           <button
             type="button"
@@ -164,44 +223,78 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
         </div>
 
         <div className="p-4 sm:p-6 space-y-5 print:p-0">
-          {/* Customer Phone Confirmation for Sharing */}
+          {invoice.sync_note && (
+            <div
+              className={`rounded-xl border px-4 py-2.5 text-xs flex items-center gap-2 print:hidden ${
+                !isActive
+                  ? "bg-red-50 border-red-200 text-red-800"
+                  : "bg-mint/70 border-mint-border text-forest"
+              }`}
+            >
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>{invoice.sync_note}</span>
+            </div>
+          )}
+
           <div className="card-surface p-4 space-y-3 print:hidden">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-bold uppercase tracking-wider text-forest">
-                Confirm Customer &amp; Phone Before Sharing
-              </span>
-              {isContactPickerSupported() && (
-                <button
-                  type="button"
-                  onClick={handlePickContact}
-                  className="btn-mint py-1.5 px-3 text-xs min-h-[34px]"
-                >
-                  <Contact className="w-3.5 h-3.5" />
-                  <span>Pick from Phone Contacts</span>
-                </button>
-              )}
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <input
-                type="text"
-                value={customerName}
-                onChange={(e) => setCustomerName(e.target.value)}
-                placeholder="Customer Name"
-                className="input-field py-2 text-sm"
-              />
-              <input
-                type="tel"
-                value={customerPhone}
-                onChange={(e) => setCustomerPhone(e.target.value)}
-                placeholder="WhatsApp Phone (e.g., 9876543210)"
-                className="input-field py-2 text-sm"
-              />
-            </div>
+            {isActive ? (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold uppercase tracking-wider text-forest">
+                    Confirm Customer &amp; Phone Before Sharing
+                  </span>
+                  {isContactPickerSupported() && (
+                    <button
+                      type="button"
+                      onClick={handlePickContact}
+                      className="btn-mint py-1.5 px-3 text-xs min-h-[34px]"
+                    >
+                      <Contact className="w-3.5 h-3.5" />
+                      <span>Pick from Phone Contacts</span>
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <input
+                    type="text"
+                    value={customerName}
+                    onChange={(e) => setCustomerName(e.target.value)}
+                    placeholder="Customer Name"
+                    className="input-field py-2 text-sm"
+                  />
+                  <input
+                    type="tel"
+                    value={customerPhone}
+                    onChange={(e) => setCustomerPhone(e.target.value)}
+                    placeholder="WhatsApp Phone (e.g., 9876543210)"
+                    className="input-field py-2 text-sm"
+                  />
+                </div>
+              </>
+            ) : (
+              <div className="text-xs font-medium text-red-800 bg-red-50 border border-red-200 rounded-xl px-3.5 py-2.5">
+                This invoice is <strong>{invoice.status.toUpperCase()}</strong>. Original amounts
+                are preserved for audit history, and payment/sharing actions are disabled.
+              </div>
+            )}
 
             {statusMsg && (
-              <div className="rounded-xl bg-mint border border-mint-border px-3.5 py-2 text-xs font-medium text-forest flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-                <span>{statusMsg}</span>
+              <div className="rounded-xl bg-mint border border-mint-border px-3.5 py-2.5 text-xs font-medium text-forest space-y-2">
+                <div className="flex items-start gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{statusMsg}</span>
+                </div>
+                {fallbackWaUrl && (
+                  <a
+                    href={fallbackWaUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-forest text-white px-3 py-1.5 text-xs font-semibold hover:bg-forest-dark"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Open WhatsApp Chat</span>
+                  </a>
+                )}
               </div>
             )}
 
@@ -226,9 +319,10 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
               </button>
               <button
                 type="button"
-                disabled={busy}
+                disabled={busy || !isActive}
                 onClick={handleShare}
-                className="btn-mint py-2.5 px-4 text-xs"
+                title={isActive ? "Share PDF or open WhatsApp" : "Disabled for voided/archived invoices"}
+                className="btn-mint py-2.5 px-4 text-xs disabled:opacity-45 disabled:cursor-not-allowed"
               >
                 {typeof navigator !== "undefined" && "share" in navigator ? (
                   <Share2 className="w-4 h-4" />
@@ -237,10 +331,30 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                 )}
                 <span>Share / WhatsApp PDF</span>
               </button>
+
+              {!isActive && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleArchiveToggle}
+                  className="btn-secondary py-2.5 px-4 text-xs"
+                >
+                  {invoice.status === "voided" ? (
+                    <>
+                      <Archive className="w-4 h-4" />
+                      <span>Archive</span>
+                    </>
+                  ) : (
+                    <>
+                      <RotateCcw className="w-4 h-4" />
+                      <span>Restore to Voided</span>
+                    </>
+                  )}
+                </button>
+              )}
             </div>
           </div>
 
-          {/* Printable & Capturable Invoice Sheet */}
           <InvoiceDocument
             innerRef={docRef}
             invoice={{
