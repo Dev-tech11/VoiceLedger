@@ -4,6 +4,8 @@ import type {
   CustomerSummary,
   DashboardSummary,
   InputSource,
+  Invoice,
+  PartialSaleOut,
   ReportsResponse,
   Transaction,
   TransactionType,
@@ -37,7 +39,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       if (typeof payload?.detail === "string") {
         detail = payload.detail;
       } else if (Array.isArray(payload?.detail)) {
-        detail = payload.detail.map((item: { msg?: string }) => item.msg || "").filter(Boolean).join("; ");
+        detail = payload.detail
+          .map((item: { msg?: string }) => item.msg || "")
+          .filter(Boolean)
+          .join("; ");
       }
     } catch {
       // Keep fallback message
@@ -100,6 +105,7 @@ export const api = {
     description: string;
     customer_name?: string | null;
     customer_id?: number | null;
+    customer_phone?: string | null;
     transaction_date: string;
     raw_transcript?: string | null;
     input_source: InputSource;
@@ -111,6 +117,24 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  createPartialSale: (payload: {
+    total_amount: number;
+    received_amount: number;
+    description: string;
+    customer_name?: string | null;
+    customer_id?: number | null;
+    customer_phone?: string | null;
+    transaction_date: string;
+    raw_transcript?: string | null;
+    input_source: InputSource;
+    language: string;
+    client_request_id: string;
+  }) =>
+    request<PartialSaleOut>("/api/transactions/partial-sale", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
   updateTransaction: (
     id: number,
     payload: {
@@ -118,6 +142,7 @@ export const api = {
       amount?: number;
       description?: string;
       customer_name?: string | null;
+      customer_phone?: string | null;
       clear_customer?: boolean;
       transaction_date?: string;
     }
@@ -141,6 +166,34 @@ export const api = {
 
   createCustomer: (payload: { name: string; phone?: string; notes?: string }) =>
     request<CustomerSummary>("/api/customers", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  updateCustomer: (id: number, payload: { name?: string; phone?: string; notes?: string }) =>
+    request<CustomerSummary>(`/api/customers/${id}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+
+  listInvoices: (search?: string) => {
+    const qs = search ? `?search=${encodeURIComponent(search)}` : "";
+    return request<Invoice[]>(`/api/invoices${qs}`);
+  },
+
+  getInvoiceByTransaction: (txId: number) =>
+    request<Invoice>(`/api/invoices/by-transaction/${txId}`),
+
+  createOrGetInvoice: (payload: {
+    transaction_id?: number;
+    customer_name?: string | null;
+    customer_phone?: string | null;
+    description?: string;
+    invoice_date?: string;
+    total_amount?: number;
+    received_amount?: number;
+  }) =>
+    request<Invoice>("/api/invoices", {
       method: "POST",
       body: JSON.stringify(payload),
     }),

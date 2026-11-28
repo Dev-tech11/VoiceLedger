@@ -1,7 +1,8 @@
-"""SQLite / SQLAlchemy engine and session management."""
+"""SQLite / SQLAlchemy engine, session management, and safe schema migrations."""
 
 from pathlib import Path
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, text
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 from app.config import settings
@@ -35,6 +36,32 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine, futu
 
 class Base(DeclarativeBase):
     """Declarative base for ORM models."""
+
+
+def ensure_schema_migrations(target_engine: Engine) -> None:
+    """Safely add new columns/indexes to existing SQLite databases without losing data."""
+    Base.metadata.create_all(bind=target_engine)
+    if not str(target_engine.url).startswith("sqlite"):
+        return
+
+    with target_engine.begin() as conn:
+        tx_cols = {
+            row[1]
+            for row in conn.execute(text("PRAGMA table_info(transactions)")).fetchall()
+        }
+        additions = {
+            "batch_id": "VARCHAR(80)",
+            "sale_total_amount": "FLOAT",
+            "sale_received_amount": "FLOAT",
+            "sale_balance_due": "FLOAT",
+        }
+        for col_name, col_type in additions.items():
+            if col_name not in tx_cols:
+                conn.execute(text(f"ALTER TABLE transactions ADD COLUMN {col_name} {col_type}"))
+
+        conn.execute(
+            text("CREATE INDEX IF NOT EXISTS ix_transactions_batch_id ON transactions (batch_id)")
+        )
 
 
 def get_db():

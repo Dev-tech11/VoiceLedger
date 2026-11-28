@@ -1,4 +1,4 @@
-"""Customer credit ledger endpoints."""
+"""Customer credit ledger and contact management endpoints."""
 
 from typing import Optional
 
@@ -10,7 +10,7 @@ from app.database import get_db
 from app.models import Customer
 from app.parser import normalize_name
 from app.query_engine import compute_customer_summaries, get_customer_detail
-from app.schemas import CustomerCreate, CustomerDetail, CustomerSummary
+from app.schemas import CustomerCreate, CustomerDetail, CustomerSummary, CustomerUpdate
 
 router = APIRouter(prefix="/api/customers", tags=["customers"])
 
@@ -68,3 +68,48 @@ def get_customer(customer_id: int, db: Session = Depends(get_db)):
     if not detail:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Customer not found.")
     return detail
+
+
+@router.put("/{customer_id}", response_model=CustomerSummary)
+def update_customer(
+    customer_id: int, payload: CustomerUpdate, db: Session = Depends(get_db)
+):
+    """Update customer name, phone number, or notes."""
+    cust = db.get(Customer, customer_id)
+    if not cust:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Customer not found.")
+
+    if payload.name is not None:
+        clean_name = " ".join(payload.name.strip().split())
+        norm = normalize_name(clean_name)
+        clash = db.scalar(
+            select(Customer).where(Customer.normalized_name == norm, Customer.id != customer_id)
+        )
+        if clash:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Another customer named '{clash.name}' already exists.",
+            )
+        cust.name = clean_name
+        cust.normalized_name = norm
+
+    if payload.phone is not None:
+        cust.phone = payload.phone.strip() or None
+    if payload.notes is not None:
+        cust.notes = payload.notes.strip() or None
+
+    db.commit()
+    detail = get_customer_detail(db, customer_id)
+    assert detail is not None
+    return CustomerSummary(
+        id=detail.id,
+        name=detail.name,
+        phone=detail.phone,
+        notes=detail.notes,
+        is_demo=detail.is_demo,
+        total_credit_given=detail.total_credit_given,
+        total_repaid=detail.total_repaid,
+        outstanding_balance=detail.outstanding_balance,
+        transaction_count=detail.transaction_count,
+        last_transaction_date=detail.last_transaction_date,
+    )

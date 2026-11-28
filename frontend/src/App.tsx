@@ -3,6 +3,7 @@ import { Layout } from "./components/Layout";
 import { AppProvider, useApp } from "./context/AppContext";
 import { CustomerLedgerPage } from "./pages/CustomerLedgerPage";
 import { DashboardPage } from "./pages/DashboardPage";
+import { InvoicesPage } from "./pages/InvoicesPage";
 import { ReportsPage } from "./pages/ReportsPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { TransactionHistoryPage } from "./pages/TransactionHistoryPage";
@@ -24,6 +25,8 @@ const PageRouter: React.FC = () => {
       return <TransactionSavedPage />;
     case "ledger":
       return <CustomerLedgerPage />;
+    case "invoices":
+      return <InvoicesPage />;
     case "history":
       return <TransactionHistoryPage />;
     case "reports":

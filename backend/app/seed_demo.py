@@ -11,7 +11,7 @@ from datetime import date, timedelta
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from app.models import Customer, Transaction
+from app.models import Customer, Invoice, Transaction
 from app.query_engine import get_or_create_customer
 
 
@@ -159,6 +159,7 @@ def load_demo_data(db: Session, reference_date: date | None = None) -> dict[str,
 
 def clear_demo_data(db: Session) -> dict[str, int]:
     """Remove clearly labelled demo records while preserving all real user entries."""
+    db.execute(delete(Invoice).where(Invoice.is_demo.is_(True)))
     tx_res = db.execute(delete(Transaction).where(Transaction.is_demo.is_(True)))
     # Only delete demo customers that have no real transactions linked
     demo_custs = db.scalars(select(Customer).where(Customer.is_demo.is_(True))).all()

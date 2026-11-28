@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from "react";
-import { Clock, Edit3, Mic, Search, Trash2 } from "lucide-react";
+import { Clock, Edit3, FileText, Mic, Search, Trash2 } from "lucide-react";
 import { api } from "../api/client";
 import { EmptyState } from "../components/EmptyState";
+import { InvoiceModal } from "../components/InvoiceModal";
 import { DemoBadge, TransactionTypeBadge } from "../components/StatusBadge";
 import { TransactionEditModal } from "../components/TransactionEditModal";
 import { useApp } from "../context/AppContext";
-import type { Transaction } from "../types/ledger";
+import type { Invoice, Transaction } from "../types/ledger";
 import { formatDateShort, formatINR } from "../utils/format";
 
 const FILTER_TABS = [
@@ -26,6 +27,8 @@ export const TransactionHistoryPage: React.FC = () => {
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [activeInvoice, setActiveInvoice] = useState<Invoice | null>(null);
+  const [invBusyId, setInvBusyId] = useState<number | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -63,6 +66,19 @@ export const TransactionHistoryPage: React.FC = () => {
     }
   };
 
+  const handleOpenInvoice = async (tx: Transaction) => {
+    setInvBusyId(tx.id);
+    setError(null);
+    try {
+      const inv = await api.createOrGetInvoice({ transaction_id: tx.id });
+      setActiveInvoice(inv);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not generate invoice.");
+    } finally {
+      setInvBusyId(null);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
@@ -74,7 +90,7 @@ export const TransactionHistoryPage: React.FC = () => {
             Transaction History · பரிவர்த்தனை வரலாறு
           </h1>
           <p className="text-sm text-ink-muted">
-            Search, filter, or correct any saved amount, type, customer, or date.
+            Search, filter, generate PDF invoices, or correct any saved entry.
           </p>
         </div>
 
@@ -129,7 +145,7 @@ export const TransactionHistoryPage: React.FC = () => {
         <EmptyState
           icon={<Clock className="w-6 h-6" />}
           title="No matching transactions"
-          description="Try clearing filters or record a new transaction using the Voice Assistant."
+          description="Try clearing filters or record a new transaction from Dashboard or Voice Assistant."
           action={
             <button type="button" onClick={() => navigate("voice")} className="btn-primary">
               <Mic className="w-4 h-4" />
@@ -171,7 +187,7 @@ export const TransactionHistoryPage: React.FC = () => {
                 </div>
               </div>
 
-              <div className="flex items-center justify-between sm:justify-end gap-4 shrink-0 border-t sm:border-t-0 pt-3 sm:pt-0 border-[#ECEEE9]">
+              <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0 border-t sm:border-t-0 pt-3 sm:pt-0 border-[#ECEEE9]">
                 <div
                   className={`text-lg font-bold ${
                     tx.transaction_type === "expense"
@@ -186,6 +202,18 @@ export const TransactionHistoryPage: React.FC = () => {
                 </div>
 
                 <div className="flex items-center gap-2">
+                  {tx.transaction_type !== "expense" && (
+                    <button
+                      type="button"
+                      disabled={invBusyId === tx.id}
+                      onClick={() => handleOpenInvoice(tx)}
+                      className="btn-mint py-2 px-3 text-xs min-h-[38px]"
+                    >
+                      <FileText className="w-3.5 h-3.5" />
+                      <span>{invBusyId === tx.id ? "..." : "Invoice"}</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => setEditingTx(tx)}
@@ -236,6 +264,10 @@ export const TransactionHistoryPage: React.FC = () => {
           onClose={() => setEditingTx(null)}
           onSaved={() => {}}
         />
+      )}
+
+      {activeInvoice && (
+        <InvoiceModal invoice={activeInvoice} onClose={() => setActiveInvoice(null)} />
       )}
     </div>
   );

@@ -6,7 +6,7 @@ from collections import defaultdict
 from datetime import date, timedelta
 from typing import Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import Customer, Transaction, TransactionType
@@ -30,10 +30,15 @@ def _tx_to_out(tx: Transaction) -> TransactionOut:
         description=tx.description,
         customer_id=tx.customer_id,
         customer_name=tx.customer.name if tx.customer else tx.customer_name_snapshot,
+        customer_phone=tx.customer.phone if tx.customer else None,
         transaction_date=tx.transaction_date,
         raw_transcript=tx.raw_transcript,
         input_source=tx.input_source,
         language=tx.language,
+        batch_id=tx.batch_id,
+        sale_total_amount=tx.sale_total_amount,
+        sale_received_amount=tx.sale_received_amount,
+        sale_balance_due=tx.sale_balance_due,
         is_demo=tx.is_demo,
         is_deleted=tx.is_deleted,
         created_at=tx.created_at,
@@ -45,12 +50,17 @@ def get_or_create_customer(
     db: Session,
     customer_name: Optional[str] = None,
     customer_id: Optional[int] = None,
+    customer_phone: Optional[str] = None,
     is_demo: bool = False,
 ) -> Optional[Customer]:
     """Resolve an existing customer by ID or normalized name, or create one."""
+    clean_phone = customer_phone.strip() if customer_phone and customer_phone.strip() else None
+
     if customer_id is not None:
         existing_by_id = db.get(Customer, customer_id)
         if existing_by_id:
+            if clean_phone and not existing_by_id.phone:
+                existing_by_id.phone = clean_phone
             return existing_by_id
 
     if not customer_name or not customer_name.strip():
@@ -60,9 +70,16 @@ def get_or_create_customer(
     norm = normalize_name(clean_name)
     existing = db.scalar(select(Customer).where(Customer.normalized_name == norm))
     if existing:
+        if clean_phone and not existing.phone:
+            existing.phone = clean_phone
         return existing
 
-    created = Customer(name=clean_name, normalized_name=norm, is_demo=is_demo)
+    created = Customer(
+        name=clean_name,
+        normalized_name=norm,
+        phone=clean_phone,
+        is_demo=is_demo,
+    )
     db.add(created)
     db.flush()
     return created
@@ -89,8 +106,10 @@ def compute_customer_summaries(
     summaries: list[CustomerSummary] = []
 
     for cust in customers:
-        if search_norm and search_norm not in cust.normalized_name:
-            continue
+        if search_norm:
+            phone_match = bool(cust.phone and search_norm in cust.phone.lower())
+            if search_norm not in cust.normalized_name and not phone_match:
+                continue
         cust_txs = by_customer.get(cust.id, [])
         credit_given = sum(
             tx.amount for tx in cust_txs if tx.transaction_type == TransactionType.CREDIT_GIVEN.value
@@ -116,7 +135,6 @@ def compute_customer_summaries(
             )
         )
 
-    # Sort customers with highest outstanding balance first, then alphabetical
     summaries.sort(key=lambda c: (-c.outstanding_balance, c.name.lower()))
     return summaries
 
@@ -233,8 +251,6 @@ def build_reports(
     for tx in txs:
         by_day[tx.transaction_date].append(tx)
 
-    # Build contiguous daily series when range <= 31 days and there are transactions,
-    # or exact days with activity if range is wider.
     daily_points: list[DailyBreakdownPoint] = []
     day_span = (end_date - start_date).days + 1
     if txs and day_span <= 31:
@@ -291,7 +307,7 @@ def answer_business_query(
 ) -> VoiceAnswer:
     """Answer a natural-language business or customer balance question using real DB rows."""
     ref = reference_date or date.today()
-    customers = db.execute(select(Customer.id, Customer.name)).all()
+    customers = db.execute(select(Customer.id, Customer.name, Customer.phone)).all()
     q_type, date_scope, cid, cname = classify_query(question, customers)
 
     if date_scope == "yesterday":
@@ -315,7 +331,6 @@ def answer_business_query(
             norm = normalize_name(cname)
             matched_customer = db.scalar(select(Customer).where(Customer.normalized_name == norm))
         if not matched_customer:
-            # Try substring match
             all_custs = db.scalars(select(Customer)).all()
             for c in all_custs:
                 if normalize_name(cname) in c.normalized_name or c.normalized_name in normalize_name(cname):
@@ -409,7 +424,6 @@ def answer_business_query(
             records_count=len([t for t in txs if t.transaction_type == TransactionType.EXPENSE.value]),
         )
 
-    # General business summary
     return VoiceAnswer(
         query_type="business_summary",
         date_scope=date_scope,

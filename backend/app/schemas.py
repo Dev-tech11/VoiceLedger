@@ -6,6 +6,7 @@ from typing import Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 TransactionTypeLiteral = Literal["sale", "expense", "credit_given", "repayment"]
+DraftTypeLiteral = Literal["sale", "expense", "credit_given", "repayment", "partial_sale"]
 InputSourceLiteral = Literal["wispr_flow", "browser_mic", "manual", "demo"]
 LanguageLiteral = Literal["en", "ta", "bilingual", "auto"]
 
@@ -16,6 +17,7 @@ class TransactionBase(BaseModel):
     description: str = Field(..., min_length=1, max_length=255)
     customer_name: Optional[str] = Field(default=None, max_length=120)
     customer_id: Optional[int] = Field(default=None, ge=1)
+    customer_phone: Optional[str] = Field(default=None, max_length=32)
     transaction_date: date
 
     @field_validator("description")
@@ -29,6 +31,14 @@ class TransactionBase(BaseModel):
     @field_validator("customer_name")
     @classmethod
     def clean_customer_name(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+    @field_validator("customer_phone")
+    @classmethod
+    def clean_customer_phone(cls, value: Optional[str]) -> Optional[str]:
         if value is None:
             return None
         cleaned = value.strip()
@@ -52,12 +62,57 @@ class TransactionCreate(TransactionBase):
     is_demo: bool = False
 
 
+class PartialSaleCreate(BaseModel):
+    """Atomic partial-payment sale: cash received + remaining customer credit without double counting."""
+
+    total_amount: float = Field(..., gt=0, le=100_000_000)
+    received_amount: float = Field(..., ge=0, le=100_000_000)
+    description: str = Field(..., min_length=1, max_length=255)
+    customer_name: Optional[str] = Field(default=None, max_length=120)
+    customer_id: Optional[int] = Field(default=None, ge=1)
+    customer_phone: Optional[str] = Field(default=None, max_length=32)
+    transaction_date: date
+    raw_transcript: Optional[str] = Field(default=None, max_length=2000)
+    input_source: InputSourceLiteral = "manual"
+    language: str = Field(default="en", max_length=16)
+    client_request_id: Optional[str] = Field(default=None, max_length=80)
+    is_demo: bool = False
+
+    @field_validator("description")
+    @classmethod
+    def clean_desc(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Description cannot be empty.")
+        return cleaned
+
+    @field_validator("customer_name")
+    @classmethod
+    def clean_cname(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+    @model_validator(mode="after")
+    def validate_partial_amounts(self):
+        if self.received_amount > self.total_amount:
+            raise ValueError("Received amount cannot exceed total sale amount.")
+        balance = round(self.total_amount - self.received_amount, 2)
+        if balance > 0 and not self.customer_name and not self.customer_id:
+            raise ValueError(
+                "Customer name is required when there is an unpaid credit balance."
+            )
+        return self
+
+
 class TransactionUpdate(BaseModel):
     transaction_type: Optional[TransactionTypeLiteral] = None
     amount: Optional[float] = Field(default=None, gt=0, le=100_000_000)
     description: Optional[str] = Field(default=None, min_length=1, max_length=255)
     customer_name: Optional[str] = Field(default=None, max_length=120)
     customer_id: Optional[int] = Field(default=None, ge=1)
+    customer_phone: Optional[str] = Field(default=None, max_length=32)
     clear_customer: bool = False
     transaction_date: Optional[date] = None
 
@@ -89,14 +144,28 @@ class TransactionOut(BaseModel):
     description: str
     customer_id: Optional[int]
     customer_name: Optional[str] = None
+    customer_phone: Optional[str] = None
     transaction_date: date
     raw_transcript: Optional[str]
     input_source: str
     language: str
+    batch_id: Optional[str] = None
+    sale_total_amount: Optional[float] = None
+    sale_received_amount: Optional[float] = None
+    sale_balance_due: Optional[float] = None
     is_demo: bool
     is_deleted: bool
     created_at: datetime
     updated_at: datetime
+
+
+class PartialSaleOut(BaseModel):
+    batch_id: str
+    total_amount: float
+    received_amount: float
+    balance_due: float
+    primary_transaction: TransactionOut
+    created_transactions: list[TransactionOut]
 
 
 class CustomerCreate(BaseModel):
@@ -111,6 +180,12 @@ class CustomerCreate(BaseModel):
         if not cleaned:
             raise ValueError("Customer name cannot be empty.")
         return cleaned
+
+
+class CustomerUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    phone: Optional[str] = Field(default=None, max_length=32)
+    notes: Optional[str] = Field(default=None, max_length=500)
 
 
 class CustomerSummary(BaseModel):
@@ -130,6 +205,44 @@ class CustomerDetail(CustomerSummary):
     transactions: list[TransactionOut]
 
 
+class CustomerSuggestion(BaseModel):
+    id: int
+    name: str
+    phone: Optional[str] = None
+    similarity: float
+
+
+class InvoiceCreate(BaseModel):
+    transaction_id: Optional[int] = Field(default=None, ge=1)
+    customer_name: Optional[str] = Field(default=None, max_length=120)
+    customer_phone: Optional[str] = Field(default=None, max_length=32)
+    description: Optional[str] = Field(default=None, max_length=255)
+    invoice_date: Optional[date] = None
+    total_amount: Optional[float] = Field(default=None, gt=0, le=100_000_000)
+    received_amount: Optional[float] = Field(default=None, ge=0, le=100_000_000)
+
+
+class InvoiceOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    invoice_number: str
+    transaction_id: Optional[int] = None
+    batch_id: Optional[str] = None
+    business_name: str
+    customer_id: Optional[int] = None
+    customer_name: str
+    customer_phone: Optional[str] = None
+    description: str
+    invoice_date: date
+    total_amount: float
+    received_amount: float
+    balance_due: float
+    raw_transcript: Optional[str] = None
+    is_demo: bool
+    created_at: datetime
+
+
 class VoiceParseRequest(BaseModel):
     transcript: str = Field(..., min_length=1, max_length=2000)
     language: str = Field(default="auto", max_length=16)
@@ -138,11 +251,17 @@ class VoiceParseRequest(BaseModel):
 
 
 class ParsedTransactionDraft(BaseModel):
-    transaction_type: Optional[TransactionTypeLiteral] = None
+    transaction_type: Optional[DraftTypeLiteral] = None
     amount: Optional[float] = None
+    total_amount: Optional[float] = None
+    received_amount: Optional[float] = None
+    balance_due: Optional[float] = None
     description: str
     customer_name: Optional[str] = None
+    customer_phone: Optional[str] = None
     matched_customer_id: Optional[int] = None
+    suggested_customers: list[CustomerSuggestion] = []
+    suggest_invoice: bool = False
     transaction_date: date
     confidence: Literal["high", "medium", "low"]
     missing_fields: list[str]

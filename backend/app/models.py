@@ -38,7 +38,7 @@ class InputSource(str, Enum):
 
 
 class Customer(Base):
-    """Customer record for tracking credit given and repayments."""
+    """Customer record for tracking credit given, repayments, and contact info."""
 
     __tablename__ = "customers"
 
@@ -55,6 +55,9 @@ class Customer(Base):
 
     transactions: Mapped[list["Transaction"]] = relationship(
         "Transaction", back_populates="customer", passive_deletes=True
+    )
+    invoices: Mapped[list["Invoice"]] = relationship(
+        "Invoice", back_populates="customer", passive_deletes=True
     )
 
 
@@ -80,6 +83,10 @@ class Transaction(Base):
     input_source: Mapped[str] = mapped_column(String(32), default=InputSource.MANUAL.value, nullable=False)
     language: Mapped[str] = mapped_column(String(16), default="en", nullable=False)
     client_request_id: Mapped[Optional[str]] = mapped_column(String(80), unique=True, nullable=True)
+    batch_id: Mapped[Optional[str]] = mapped_column(String(80), nullable=True, index=True)
+    sale_total_amount: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    sale_received_amount: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    sale_balance_due: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     is_demo: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_deleted: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     deleted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -89,6 +96,39 @@ class Transaction(Base):
     )
 
     customer: Mapped[Optional[Customer]] = relationship("Customer", back_populates="transactions")
+
+
+class Invoice(Base):
+    """Persistent customer invoice generated from a saved transaction without duplicating ledger entries."""
+
+    __tablename__ = "invoices"
+    __table_args__ = (
+        Index("ix_invoices_date", "invoice_date"),
+        Index("ix_invoices_source_tx", "transaction_id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    invoice_number: Mapped[str] = mapped_column(String(40), nullable=False, unique=True, index=True)
+    transaction_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("transactions.id", ondelete="SET NULL"), nullable=True
+    )
+    batch_id: Mapped[Optional[str]] = mapped_column(String(80), nullable=True, index=True)
+    business_name: Mapped[str] = mapped_column(String(140), nullable=False)
+    customer_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("customers.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    customer_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    customer_phone: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    description: Mapped[str] = mapped_column(String(255), nullable=False)
+    invoice_date: Mapped[date] = mapped_column(Date, nullable=False)
+    total_amount: Mapped[float] = mapped_column(Float, nullable=False)
+    received_amount: Mapped[float] = mapped_column(Float, nullable=False)
+    balance_due: Mapped[float] = mapped_column(Float, nullable=False)
+    raw_transcript: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    is_demo: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+    customer: Mapped[Optional[Customer]] = relationship("Customer", back_populates="invoices")
 
 
 class AppSetting(Base):

@@ -1,4 +1,5 @@
 export type TransactionType = "sale" | "expense" | "credit_given" | "repayment";
+export type DraftType = TransactionType | "partial_sale";
 export type InputSource = "wispr_flow" | "browser_mic" | "manual" | "demo";
 export type LanguagePreference = "en" | "ta" | "bilingual";
 
@@ -9,14 +10,28 @@ export interface Transaction {
   description: string;
   customer_id: number | null;
   customer_name: string | null;
+  customer_phone: string | null;
   transaction_date: string;
   raw_transcript: string | null;
   input_source: string;
   language: string;
+  batch_id: string | null;
+  sale_total_amount: number | null;
+  sale_received_amount: number | null;
+  sale_balance_due: number | null;
   is_demo: boolean;
   is_deleted: boolean;
   created_at: string;
   updated_at: string;
+}
+
+export interface PartialSaleOut {
+  batch_id: string;
+  total_amount: number;
+  received_amount: number;
+  balance_due: number;
+  primary_transaction: Transaction;
+  created_transactions: Transaction[];
 }
 
 export interface CustomerSummary {
@@ -36,12 +51,44 @@ export interface CustomerDetail extends CustomerSummary {
   transactions: Transaction[];
 }
 
+export interface CustomerSuggestion {
+  id: number;
+  name: string;
+  phone: string | null;
+  similarity: number;
+}
+
+export interface Invoice {
+  id: number;
+  invoice_number: string;
+  transaction_id: number | null;
+  batch_id: string | null;
+  business_name: string;
+  customer_id: number | null;
+  customer_name: string;
+  customer_phone: string | null;
+  description: string;
+  invoice_date: string;
+  total_amount: number;
+  received_amount: number;
+  balance_due: number;
+  raw_transcript: string | null;
+  is_demo: boolean;
+  created_at: string;
+}
+
 export interface ParsedTransactionDraft {
-  transaction_type: TransactionType | null;
+  transaction_type: DraftType | null;
   amount: number | null;
+  total_amount: number | null;
+  received_amount: number | null;
+  balance_due: number | null;
   description: string;
   customer_name: string | null;
+  customer_phone: string | null;
   matched_customer_id: number | null;
+  suggested_customers: CustomerSuggestion[];
+  suggest_invoice: boolean;
   transaction_date: string;
   confidence: "high" | "medium" | "low";
   missing_fields: string[];
@@ -126,6 +173,7 @@ export type AppPage =
   | "saved"
   | "ledger"
   | "history"
+  | "invoices"
   | "reports"
   | "settings";
 

@@ -5,7 +5,7 @@ from datetime import date, timedelta
 from app.parser import parse_transcript
 
 
-REF_DATE = date(2026, 11, 27)
+REF_DATE = date(2026, 11, 28)
 
 
 def test_parse_english_sales():
@@ -50,6 +50,45 @@ def test_parse_english_repayment():
     assert res.draft.amount == 200.0
     assert res.draft.customer_name == "Ravi"
     assert res.draft.missing_fields == []
+
+
+def test_parse_indian_numbers_thousands_and_lakhs():
+    r1 = parse_transcript("Today sales 1,25,000 rupees.", reference_date=REF_DATE)
+    assert r1.draft is not None and r1.draft.amount == 125000.0
+
+    r2 = parse_transcript("Today sales two thousand five hundred rupees.", reference_date=REF_DATE)
+    assert r2.draft is not None and r2.draft.amount == 2500.0
+
+    r3 = parse_transcript("Today sales 1.5 lakh rupees.", reference_date=REF_DATE)
+    assert r3.draft is not None and r3.draft.amount == 150000.0
+
+    r4 = parse_transcript("ரவி இரண்டாயிரத்து ஐநூறு ரூபாய் கடன் வாங்கினார்.", reference_date=REF_DATE)
+    assert r4.draft is not None and r4.draft.amount == 2500.0
+
+
+def test_parse_partial_payment_and_invoice_request():
+    res = parse_transcript(
+        "Make invoice for Ravi sold goods 1000 rupees, paid 400 cash.",
+        reference_date=REF_DATE,
+    )
+    assert res.draft is not None
+    assert res.draft.transaction_type == "partial_sale"
+    assert res.draft.total_amount == 1000.0
+    assert res.draft.received_amount == 400.0
+    assert res.draft.balance_due == 600.0
+    assert res.draft.customer_name == "Ravi"
+    assert res.draft.suggest_invoice is True
+
+
+def test_parse_customer_suggestion_without_silent_overwrite():
+    existing = [(1, "Ravi", "9876543210")]
+    res = parse_transcript("Ravii paid back 200 rupees.", existing_customers=existing, reference_date=REF_DATE)
+    assert res.draft is not None
+    assert res.draft.customer_name == "Ravii"
+    assert res.draft.matched_customer_id is None
+    assert len(res.draft.suggested_customers) == 1
+    assert res.draft.suggested_customers[0].name == "Ravi"
+    assert "customer_name" in res.draft.uncertain_fields
 
 
 def test_parse_yesterday_date_not_confused_with_amount():

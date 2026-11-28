@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from "react";
-import { Mic, Plus, Search, UserPlus, Users } from "lucide-react";
+import { Contact, Edit2, Mic, Phone, Plus, Search, UserPlus, Users } from "lucide-react";
 import { api } from "../api/client";
 import { EmptyState } from "../components/EmptyState";
 import { DemoBadge, TransactionTypeBadge } from "../components/StatusBadge";
 import { useApp } from "../context/AppContext";
 import type { CustomerDetail, CustomerSummary } from "../types/ledger";
+import { isContactPickerSupported, pickSinglePhoneContact } from "../utils/contactsAndShare";
 import { formatDateShort, formatINR } from "../utils/format";
 
 export const CustomerLedgerPage: React.FC = () => {
@@ -29,6 +30,10 @@ export const CustomerLedgerPage: React.FC = () => {
   const [newPhone, setNewPhone] = useState("");
   const [newNotes, setNewNotes] = useState("");
   const [creating, setCreating] = useState(false);
+
+  const [editingPhone, setEditingPhone] = useState(false);
+  const [phoneInput, setPhoneInput] = useState("");
+  const [savingPhone, setSavingPhone] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -62,10 +67,14 @@ export const CustomerLedgerPage: React.FC = () => {
     }
     let active = true;
     setDetailLoading(true);
+    setEditingPhone(false);
     api
       .getCustomerDetail(selectedCustomerId)
       .then((d) => {
-        if (active) setDetail(d);
+        if (active) {
+          setDetail(d);
+          setPhoneInput(d.phone || "");
+        }
       })
       .catch(() => {
         if (active) setDetail(null);
@@ -77,6 +86,30 @@ export const CustomerLedgerPage: React.FC = () => {
       active = false;
     };
   }, [selectedCustomerId, dataVersion]);
+
+  const handlePickForNewCustomer = async () => {
+    try {
+      const picked = await pickSinglePhoneContact();
+      if (picked) {
+        if (picked.name) setNewName(picked.name);
+        if (picked.phone) setNewPhone(picked.phone);
+      }
+    } catch {
+      // Ignore if cancelled
+    }
+  };
+
+  const handlePickForExisting = async () => {
+    try {
+      const picked = await pickSinglePhoneContact();
+      if (picked?.phone) {
+        setPhoneInput(picked.phone);
+        setEditingPhone(true);
+      }
+    } catch {
+      // Ignore
+    }
+  };
 
   const handleCreateCustomer = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -102,6 +135,21 @@ export const CustomerLedgerPage: React.FC = () => {
     }
   };
 
+  const handleSavePhone = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!detail) return;
+    setSavingPhone(true);
+    try {
+      await api.updateCustomer(detail.id, { phone: phoneInput.trim() });
+      setEditingPhone(false);
+      bumpDataVersion();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not update phone.");
+    } finally {
+      setSavingPhone(false);
+    }
+  };
+
   const totalOutstanding = customers.reduce(
     (sum, c) => sum + Math.max(c.outstanding_balance, 0),
     0
@@ -114,7 +162,7 @@ export const CustomerLedgerPage: React.FC = () => {
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <p className="text-xs font-semibold uppercase tracking-wider text-forest">
-            Receivables &amp; Repayments
+            Receivables, Repayments &amp; Contacts
           </p>
           <h1 className="mt-1 text-2xl font-bold tracking-tight text-ink">
             Customer Credit Ledger · வாடிக்கையாளர் கடன்
@@ -171,7 +219,19 @@ export const CustomerLedgerPage: React.FC = () => {
       {/* Add Customer Drawer */}
       {showAddForm && (
         <form onSubmit={handleCreateCustomer} className="card-surface p-5 space-y-4">
-          <h2 className="text-sm font-bold text-ink">Add New Customer</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-bold text-ink">Add New Customer</h2>
+            {isContactPickerSupported() && (
+              <button
+                type="button"
+                onClick={handlePickForNewCustomer}
+                className="btn-mint py-1.5 px-3 text-xs min-h-[34px]"
+              >
+                <Contact className="w-3.5 h-3.5" />
+                <span>Pick One Contact from Phone</span>
+              </button>
+            )}
+          </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <input
               type="text"
@@ -182,10 +242,10 @@ export const CustomerLedgerPage: React.FC = () => {
               required
             />
             <input
-              type="text"
+              type="tel"
               value={newPhone}
               onChange={(e) => setNewPhone(e.target.value)}
-              placeholder="Phone (optional)"
+              placeholder="Phone (optional, for WhatsApp)"
               className="input-field"
             />
             <input
@@ -219,7 +279,7 @@ export const CustomerLedgerPage: React.FC = () => {
           type="search"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search customers by name (e.g., Ravi or ரவி)..."
+          placeholder="Search customers by name or phone (e.g., Ravi or ரவி)..."
           className="input-field pl-10"
         />
       </div>
@@ -264,10 +324,8 @@ export const CustomerLedgerPage: React.FC = () => {
                         {c.is_demo && <DemoBadge />}
                       </div>
                       <p className="text-xs text-ink-muted mt-0.5">
+                        {c.phone ? `${c.phone} · ` : ""}
                         {c.transaction_count} entry(s)
-                        {c.last_transaction_date
-                          ? ` · Last: ${formatDateShort(c.last_transaction_date)}`
-                          : ""}
                       </p>
                     </div>
                     <div className="text-right shrink-0">
@@ -297,16 +355,63 @@ export const CustomerLedgerPage: React.FC = () => {
             ) : detail ? (
               <div className="card-surface p-5 sm:p-6 space-y-5">
                 <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 border-b border-[#ECEEE9] pb-4">
-                  <div>
+                  <div className="space-y-1">
                     <div className="flex items-center gap-2">
                       <h2 className="text-xl font-bold text-ink">{detail.name}</h2>
                       {detail.is_demo && <DemoBadge />}
                     </div>
-                    {detail.phone && (
-                      <p className="text-xs text-ink-muted mt-0.5">Phone: {detail.phone}</p>
+
+                    {editingPhone ? (
+                      <form onSubmit={handleSavePhone} className="flex flex-wrap items-center gap-2 pt-1">
+                        <input
+                          type="tel"
+                          value={phoneInput}
+                          onChange={(e) => setPhoneInput(e.target.value)}
+                          placeholder="10-digit WhatsApp number"
+                          className="input-field py-1.5 text-xs w-44 min-h-[36px]"
+                        />
+                        <button
+                          type="submit"
+                          disabled={savingPhone}
+                          className="btn-primary py-1.5 px-3 text-xs min-h-[36px]"
+                        >
+                          {savingPhone ? "..." : "Save"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingPhone(false)}
+                          className="btn-secondary py-1.5 px-2.5 text-xs min-h-[36px]"
+                        >
+                          Cancel
+                        </button>
+                      </form>
+                    ) : (
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-ink-muted">
+                        <Phone className="w-3.5 h-3.5" />
+                        <span>{detail.phone || "No phone saved"}</span>
+                        <button
+                          type="button"
+                          onClick={() => setEditingPhone(true)}
+                          className="text-forest font-semibold hover:underline inline-flex items-center gap-1"
+                        >
+                          <Edit2 className="w-3 h-3" />
+                          <span>{detail.phone ? "Edit" : "Add Phone"}</span>
+                        </button>
+                        {isContactPickerSupported() && (
+                          <button
+                            type="button"
+                            onClick={handlePickForExisting}
+                            className="text-forest font-semibold hover:underline inline-flex items-center gap-1"
+                          >
+                            <Contact className="w-3 h-3" />
+                            <span>Pick Contact</span>
+                          </button>
+                        )}
+                      </div>
                     )}
+
                     {detail.notes && (
-                      <p className="text-xs text-ink-muted mt-0.5">{detail.notes}</p>
+                      <p className="text-xs text-ink-muted">{detail.notes}</p>
                     )}
                   </div>
 
@@ -343,7 +448,7 @@ export const CustomerLedgerPage: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Voice Quick Actions for Customer */}
+                {/* Voice Quick Actions */}
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"

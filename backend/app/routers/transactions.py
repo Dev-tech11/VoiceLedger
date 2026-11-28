@@ -1,16 +1,23 @@
-"""Transaction CRUD, correction, audit-safe deletion, and duplicate protection."""
+"""Transaction CRUD, atomic partial-payment sales, correction, and duplicate protection."""
 
 from datetime import date, datetime, timedelta, timezone
 from typing import Optional
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.models import Transaction
+from app.models import Transaction, TransactionType
 from app.query_engine import _tx_to_out, get_or_create_customer
-from app.schemas import TransactionCreate, TransactionOut, TransactionUpdate
+from app.schemas import (
+    PartialSaleCreate,
+    PartialSaleOut,
+    TransactionCreate,
+    TransactionOut,
+    TransactionUpdate,
+)
 
 router = APIRouter(prefix="/api/transactions", tags=["transactions"])
 
@@ -57,7 +64,6 @@ def list_transactions(
 @router.post("", response_model=TransactionOut, status_code=status.HTTP_201_CREATED)
 def create_transaction(payload: TransactionCreate, db: Session = Depends(get_db)):
     """Confirm and persist a reviewed transaction with duplicate-submission protection."""
-    # 1. Idempotency key check
     if payload.client_request_id:
         existing_req = db.scalar(
             select(Transaction).where(Transaction.client_request_id == payload.client_request_id)
@@ -72,10 +78,10 @@ def create_transaction(payload: TransactionCreate, db: Session = Depends(get_db)
         db,
         customer_name=payload.customer_name,
         customer_id=payload.customer_id,
+        customer_phone=payload.customer_phone,
         is_demo=payload.is_demo,
     )
 
-    # 2. Rapid identical submission guard when no unique client_request_id is provided
     if not payload.client_request_id:
         recent_cutoff = datetime.now(timezone.utc) - timedelta(seconds=10)
         recent_match = db.scalar(
@@ -95,9 +101,10 @@ def create_transaction(payload: TransactionCreate, db: Session = Depends(get_db)
                 detail="Duplicate submission prevented: an identical transaction was just saved.",
             )
 
+    amt = round(payload.amount, 2)
     tx = Transaction(
         transaction_type=payload.transaction_type,
-        amount=round(payload.amount, 2),
+        amount=amt,
         description=payload.description,
         customer_id=customer.id if customer else None,
         customer_name_snapshot=customer.name if customer else payload.customer_name,
@@ -106,12 +113,124 @@ def create_transaction(payload: TransactionCreate, db: Session = Depends(get_db)
         input_source=payload.input_source,
         language=payload.language,
         client_request_id=payload.client_request_id,
+        sale_total_amount=amt if payload.transaction_type in ("sale", "credit_given", "repayment") else None,
+        sale_received_amount=(
+            amt if payload.transaction_type in ("sale", "repayment") else (0.0 if payload.transaction_type == "credit_given" else None)
+        ),
+        sale_balance_due=(
+            amt if payload.transaction_type == "credit_given" else (0.0 if payload.transaction_type in ("sale", "repayment") else None)
+        ),
         is_demo=payload.is_demo,
     )
     db.add(tx)
     db.commit()
     db.refresh(tx)
     return _tx_to_out(tx)
+
+
+@router.post("/partial-sale", response_model=PartialSaleOut, status_code=status.HTTP_201_CREATED)
+def create_partial_sale(payload: PartialSaleCreate, db: Session = Depends(get_db)):
+    """Atomically record received cash and remaining customer credit without double counting."""
+    if payload.client_request_id:
+        existing_req = db.scalar(
+            select(Transaction).where(
+                or_(
+                    Transaction.client_request_id == payload.client_request_id,
+                    Transaction.client_request_id == f"{payload.client_request_id}:cash",
+                    Transaction.client_request_id == f"{payload.client_request_id}:credit",
+                )
+            )
+        )
+        if existing_req:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Duplicate submission prevented: this partial-payment sale has already been saved.",
+            )
+
+    total_amt = round(payload.total_amount, 2)
+    received_amt = round(payload.received_amount, 2)
+    balance_due = round(total_amt - received_amt, 2)
+
+    customer = get_or_create_customer(
+        db,
+        customer_name=payload.customer_name,
+        customer_id=payload.customer_id,
+        customer_phone=payload.customer_phone,
+        is_demo=payload.is_demo,
+    )
+
+    batch_id = f"ps-{uuid4().hex[:12]}"
+    created_rows: list[Transaction] = []
+
+    if received_amt > 0:
+        cash_desc = (
+            payload.description
+            if balance_due == 0
+            else f"{payload.description} (Cash received of ₹{total_amt:g})"
+        )
+        cash_tx = Transaction(
+            transaction_type=TransactionType.SALE.value,
+            amount=received_amt,
+            description=cash_desc[:255],
+            customer_id=customer.id if customer else None,
+            customer_name_snapshot=customer.name if customer else payload.customer_name,
+            transaction_date=payload.transaction_date,
+            raw_transcript=payload.raw_transcript,
+            input_source=payload.input_source,
+            language=payload.language,
+            client_request_id=(
+                f"{payload.client_request_id}:cash" if payload.client_request_id else None
+            ),
+            batch_id=batch_id,
+            sale_total_amount=total_amt,
+            sale_received_amount=received_amt,
+            sale_balance_due=balance_due,
+            is_demo=payload.is_demo,
+        )
+        db.add(cash_tx)
+        created_rows.append(cash_tx)
+
+    if balance_due > 0:
+        credit_desc = (
+            payload.description
+            if received_amt == 0
+            else f"{payload.description} (Credit balance of ₹{total_amt:g})"
+        )
+        credit_tx = Transaction(
+            transaction_type=TransactionType.CREDIT_GIVEN.value,
+            amount=balance_due,
+            description=credit_desc[:255],
+            customer_id=customer.id if customer else None,
+            customer_name_snapshot=customer.name if customer else payload.customer_name,
+            transaction_date=payload.transaction_date,
+            raw_transcript=payload.raw_transcript,
+            input_source=payload.input_source,
+            language=payload.language,
+            client_request_id=(
+                f"{payload.client_request_id}:credit" if payload.client_request_id else None
+            ),
+            batch_id=batch_id,
+            sale_total_amount=total_amt,
+            sale_received_amount=received_amt,
+            sale_balance_due=balance_due,
+            is_demo=payload.is_demo,
+        )
+        db.add(credit_tx)
+        created_rows.append(credit_tx)
+
+    db.commit()
+    for row in created_rows:
+        db.refresh(row)
+
+    out_rows = [_tx_to_out(r) for r in created_rows]
+    return PartialSaleOut(
+        batch_id=batch_id,
+        total_amount=total_amt,
+        received_amount=received_amt,
+        balance_due=balance_due,
+        primary_transaction=out_rows[0],
+        created_transactions=out_rows,
+    )
 
 
 @router.get("/{transaction_id}", response_model=TransactionOut)
@@ -144,10 +263,13 @@ def update_transaction(
             db,
             customer_name=payload.customer_name,
             customer_id=payload.customer_id,
+            customer_phone=payload.customer_phone,
             is_demo=tx.is_demo,
         )
     else:
         new_customer = tx.customer
+        if new_customer and payload.customer_phone:
+            new_customer.phone = payload.customer_phone.strip()
 
     if new_type in ("credit_given", "repayment") and new_customer is None:
         raise HTTPException(

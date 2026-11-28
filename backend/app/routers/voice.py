@@ -18,7 +18,7 @@ def parse_voice_transcript(
     payload: VoiceParseRequest, db: Session = Depends(get_db)
 ):
     """Parse dictated/entered transcript into an editable transaction draft or live DB answer."""
-    existing_customers = db.execute(select(Customer.id, Customer.name)).all()
+    existing_customers = db.execute(select(Customer.id, Customer.name, Customer.phone)).all()
     parsed = parse_transcript(
         transcript=payload.transcript,
         existing_customers=existing_customers,

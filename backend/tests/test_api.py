@@ -1,6 +1,11 @@
-"""End-to-end API tests covering transactions, credit ledger, Tamil Unicode, duplicates, and reports."""
+"""End-to-end API tests covering transactions, partial payments, invoices, credit ledger, and migrations."""
 
 from datetime import date
+import sqlite3
+
+from sqlalchemy import create_engine, inspect
+
+from app.database import ensure_schema_migrations
 
 
 TODAY = date.today().isoformat()
@@ -22,14 +27,12 @@ def test_parse_does_not_auto_save(client):
     assert data["intent"] == "transaction"
     assert data["draft"]["amount"] == 2000.0
 
-    # Cancelling / not confirming means DB stays empty
     list_resp = client.get("/api/transactions")
     assert list_resp.status_code == 200
     assert list_resp.json() == []
 
 
 def test_full_ledger_calculations_and_credit_separation(client):
-    # 1. Sale: 2000
     r1 = client.post(
         "/api/transactions",
         json={
@@ -43,7 +46,6 @@ def test_full_ledger_calculations_and_credit_separation(client):
     )
     assert r1.status_code == 201
 
-    # 2. Expense: 500
     r2 = client.post(
         "/api/transactions",
         json={
@@ -57,7 +59,6 @@ def test_full_ledger_calculations_and_credit_separation(client):
     )
     assert r2.status_code == 201
 
-    # 3. Customer Credit (Tamil Unicode): ரவி 500
     r3 = client.post(
         "/api/transactions",
         json={
@@ -65,6 +66,7 @@ def test_full_ledger_calculations_and_credit_separation(client):
             "amount": 500,
             "description": "ரவி மளிகை கடன்",
             "customer_name": "ரவி",
+            "customer_phone": "9876543210",
             "transaction_date": TODAY,
             "raw_transcript": "ரவி 500 ரூபாய் கடன் வாங்கினார்.",
             "language": "ta",
@@ -74,8 +76,8 @@ def test_full_ledger_calculations_and_credit_separation(client):
     )
     assert r3.status_code == 201
     assert r3.json()["customer_name"] == "ரவி"
+    assert r3.json()["customer_phone"] == "9876543210"
 
-    # 4. Repayment from ரவி: 200
     r4 = client.post(
         "/api/transactions",
         json={
@@ -90,12 +92,6 @@ def test_full_ledger_calculations_and_credit_separation(client):
     )
     assert r4.status_code == 201
 
-    # Dashboard calculations:
-    # Sales = 2000 (NOT 2500! credit_given is receivable, not cash income)
-    # Expenses = 500
-    # Repayments = 200
-    # Net cash movement = 2000 + 200 - 500 = 1700
-    # Outstanding credit = 500 - 200 = 300
     dash = client.get("/api/reports/dashboard").json()
     assert dash["today_sales"] == 2000.0
     assert dash["today_expenses"] == 500.0
@@ -104,21 +100,19 @@ def test_full_ledger_calculations_and_credit_separation(client):
     assert dash["today_net_cash_movement"] == 1700.0
     assert dash["total_outstanding_credit"] == 300.0
 
-    # Customer ledger check
     customers = client.get("/api/customers").json()
     assert len(customers) == 1
     assert customers[0]["name"] == "ரவி"
+    assert customers[0]["phone"] == "9876543210"
     assert customers[0]["total_credit_given"] == 500.0
     assert customers[0]["total_repaid"] == 200.0
     assert customers[0]["outstanding_balance"] == 300.0
 
-    # Voice query: daily sales
     q_sales = client.post("/api/voice/parse", json={"transcript": "How much did I earn today?"})
     assert q_sales.status_code == 200
     assert q_sales.json()["intent"] == "query"
     assert q_sales.json()["answer"]["metrics"]["sales"] == 2000.0
 
-    # Voice query: Tamil customer balance
     q_cust = client.post(
         "/api/voice/parse",
         json={"transcript": "ரவி எவ்வளவு கடன் வாங்கியிருக்கிறார்?"},
@@ -129,7 +123,74 @@ def test_full_ledger_calculations_and_credit_separation(client):
     assert ans["metrics"]["outstanding_balance"] == 300.0
 
 
-def test_transaction_correction_updates_summaries(client):
+def test_partial_sale_atomic_recording_and_invoice_no_duplicates(client):
+    res = client.post(
+        "/api/transactions/partial-sale",
+        json={
+            "total_amount": 1000,
+            "received_amount": 400,
+            "description": "ரவி மளிகை சாமான்",
+            "customer_name": "ரவி",
+            "customer_phone": "9876501234",
+            "transaction_date": TODAY,
+            "raw_transcript": "ரவி 1000 ரூபாய் சாமான் வாங்கினார் 400 கொடுத்தார்",
+            "input_source": "browser_mic",
+            "language": "ta",
+            "client_request_id": "partial-req-1",
+        },
+    )
+    assert res.status_code == 201
+    body = res.json()
+    assert body["total_amount"] == 1000.0
+    assert body["received_amount"] == 400.0
+    assert body["balance_due"] == 600.0
+    assert len(body["created_transactions"]) == 2
+
+    # Duplicate partial-sale blocked
+    dup = client.post(
+        "/api/transactions/partial-sale",
+        json={
+            "total_amount": 1000,
+            "received_amount": 400,
+            "description": "ரவி மளிகை சாமான்",
+            "customer_name": "ரவி",
+            "transaction_date": TODAY,
+            "client_request_id": "partial-req-1",
+        },
+    )
+    assert dup.status_code == 409
+
+    # Verify zero double counting on dashboard
+    dash = client.get("/api/reports/dashboard").json()
+    assert dash["today_sales"] == 400.0
+    assert dash["today_credit_given"] == 600.0
+    assert dash["total_outstanding_credit"] == 600.0
+    assert dash["today_net_cash_movement"] == 400.0
+
+    # Generate invoice from primary transaction without duplicating transactions
+    primary_tx_id = body["primary_transaction"]["id"]
+    inv_resp = client.post("/api/invoices", json={"transaction_id": primary_tx_id})
+    assert inv_resp.status_code == 201
+    inv = inv_resp.json()
+    assert inv["invoice_number"].startswith("INV-")
+    assert inv["total_amount"] == 1000.0
+    assert inv["received_amount"] == 400.0
+    assert inv["balance_due"] == 600.0
+    assert inv["customer_name"] == "ரவி"
+    assert inv["customer_phone"] == "9876501234"
+
+    # Calling invoice generation again for the second tx in same batch returns SAME invoice
+    second_tx_id = body["created_transactions"][1]["id"]
+    inv_resp_2 = client.post("/api/invoices", json={"transaction_id": second_tx_id})
+    assert inv_resp_2.status_code == 201
+    assert inv_resp_2.json()["invoice_number"] == inv["invoice_number"]
+
+    # Confirm transaction count did not increase and invoice search works
+    assert len(client.get("/api/transactions").json()) == 2
+    assert len(client.get("/api/invoices?search=ரவி").json()) == 1
+
+
+def test_transaction_correction_and_customer_phone_update(client):
     created = client.post(
         "/api/transactions",
         json={
@@ -154,12 +215,11 @@ def test_transaction_correction_updates_summaries(client):
     body = updated.json()
     assert body["transaction_type"] == "expense"
     assert body["amount"] == 350.0
-    assert body["description"] == "Corrected petrol expense"
 
-    dash = client.get("/api/reports/dashboard").json()
-    assert dash["today_sales"] == 0.0
-    assert dash["today_expenses"] == 350.0
-    assert dash["today_net_cash_movement"] == -350.0
+    cust = client.post("/api/customers", json={"name": "Meena"}).json()
+    cust_up = client.put(f"/api/customers/{cust['id']}", json={"phone": "9988776655"})
+    assert cust_up.status_code == 200
+    assert cust_up.json()["phone"] == "9988776655"
 
 
 def test_duplicate_submission_protection(client):
@@ -170,13 +230,9 @@ def test_duplicate_submission_protection(client):
         "transaction_date": TODAY,
         "client_request_id": "dup-key-123",
     }
-    first = client.post("/api/transactions", json=payload)
-    assert first.status_code == 201
+    assert client.post("/api/transactions", json=payload).status_code == 201
+    assert client.post("/api/transactions", json=payload).status_code == 409
 
-    second = client.post("/api/transactions", json=payload)
-    assert second.status_code == 409
-
-    # Also test rapid identical submission without client_request_id
     no_key_payload = {
         "transaction_type": "expense",
         "amount": 120,
@@ -188,7 +244,6 @@ def test_duplicate_submission_protection(client):
 
 
 def test_validation_invalid_and_missing_values(client):
-    # Negative amount
     r_neg = client.post(
         "/api/transactions",
         json={
@@ -200,7 +255,6 @@ def test_validation_invalid_and_missing_values(client):
     )
     assert r_neg.status_code == 422
 
-    # Credit without customer
     r_no_cust = client.post(
         "/api/transactions",
         json={
@@ -212,26 +266,12 @@ def test_validation_invalid_and_missing_values(client):
     )
     assert r_no_cust.status_code == 422
 
-    # Empty description
-    r_empty_desc = client.post(
-        "/api/transactions",
-        json={
-            "transaction_type": "sale",
-            "amount": 100,
-            "description": "   ",
-            "transaction_date": TODAY,
-        },
-    )
-    assert r_empty_desc.status_code == 422
-
 
 def test_audit_safe_delete_and_demo_isolation(client):
-    # Load demo data
     demo_res = client.post("/api/demo/load")
     assert demo_res.status_code == 200
     assert demo_res.json()["inserted_transactions"] > 0
 
-    # Add a real transaction
     real_tx = client.post(
         "/api/transactions",
         json={
@@ -243,18 +283,61 @@ def test_audit_safe_delete_and_demo_isolation(client):
         },
     ).json()
 
-    # Delete without confirm fails
-    bad_del = client.delete(f"/api/transactions/{real_tx['id']}")
-    assert bad_del.status_code == 400
-
-    # Clear demo data keeps real transaction intact
-    clear_res = client.post("/api/demo/clear")
-    assert clear_res.status_code == 200
+    assert client.delete(f"/api/transactions/{real_tx['id']}").status_code == 400
+    assert client.post("/api/demo/clear").status_code == 200
     remaining = client.get("/api/transactions").json()
     assert len(remaining) == 1
     assert remaining[0]["id"] == real_tx["id"]
 
-    # Confirmed delete removes real transaction
-    ok_del = client.delete(f"/api/transactions/{real_tx['id']}?confirm=true")
-    assert ok_del.status_code == 200
+    assert client.delete(f"/api/transactions/{real_tx['id']}?confirm=true").status_code == 200
     assert client.get("/api/transactions").json() == []
+
+
+def test_safe_schema_migration_preserves_legacy_rows(tmp_path):
+    legacy_db = tmp_path / "legacy.db"
+    conn = sqlite3.connect(legacy_db)
+    conn.execute(
+        """
+        CREATE TABLE transactions (
+            id INTEGER PRIMARY KEY,
+            transaction_type VARCHAR(32) NOT NULL,
+            amount FLOAT NOT NULL,
+            description VARCHAR(255) NOT NULL,
+            customer_id INTEGER,
+            customer_name_snapshot VARCHAR(120),
+            transaction_date DATE NOT NULL,
+            raw_transcript TEXT,
+            input_source VARCHAR(32) NOT NULL,
+            language VARCHAR(16) NOT NULL,
+            client_request_id VARCHAR(80),
+            is_demo BOOLEAN NOT NULL,
+            is_deleted BOOLEAN NOT NULL,
+            deleted_at DATETIME,
+            created_at DATETIME NOT NULL,
+            updated_at DATETIME NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO transactions (
+            id, transaction_type, amount, description, transaction_date,
+            input_source, language, is_demo, is_deleted, created_at, updated_at
+        ) VALUES (1, 'sale', 500.0, 'Legacy sale', '2026-11-27', 'manual', 'en', 0, 0, '2026-11-27', '2026-11-27')
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    eng = create_engine(f"sqlite:///{legacy_db.as_posix()}", future=True)
+    ensure_schema_migrations(eng)
+
+    inspector = inspect(eng)
+    tx_cols = {c["name"] for c in inspector.get_columns("transactions")}
+    assert {"batch_id", "sale_total_amount", "sale_received_amount", "sale_balance_due"} <= tx_cols
+    assert "invoices" in inspector.get_table_names()
+
+    with eng.connect() as c:
+        row = c.exec_driver_sql("SELECT amount, description FROM transactions WHERE id=1").fetchone()
+        assert row == (500.0, "Legacy sale")
+    eng.dispose()

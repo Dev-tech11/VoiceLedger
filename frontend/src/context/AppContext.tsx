@@ -4,6 +4,7 @@ import type {
   AppPage,
   AppSettings,
   CustomerSummary,
+  PartialSaleOut,
   ReviewSessionState,
   Transaction,
   VoiceAnswer,
@@ -27,8 +28,14 @@ interface AppContextValue {
   setReviewSession: (session: ReviewSessionState | null) => void;
   savedTransaction: Transaction | null;
   setSavedTransaction: (tx: Transaction | null) => void;
+  savedPartialSale: PartialSaleOut | null;
+  setSavedPartialSale: (ps: PartialSaleOut | null) => void;
+  autoGenerateInvoiceOnSave: boolean;
+  setAutoGenerateInvoiceOnSave: (flag: boolean) => void;
   selectedCustomerId: number | null;
   setSelectedCustomerId: (id: number | null) => void;
+  quickMicOpen: boolean;
+  setQuickMicOpen: (open: boolean) => void;
   dataVersion: number;
   bumpDataVersion: () => void;
 }
@@ -46,13 +53,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [page, setPage] = useState<AppPage>("dashboard");
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [customers, setCustomers] = useState<CustomerSummary[]>([]);
-  // Never automatically erase transcript on submit/failure — preserved in context!
   const [voiceTranscript, setVoiceTranscript] = useState<string>("");
-  const [voiceInputSource, setVoiceInputSource] = useState<"wispr_flow" | "browser_mic" | "manual">("wispr_flow");
+  const [voiceInputSource, setVoiceInputSource] = useState<
+    "wispr_flow" | "browser_mic" | "manual"
+  >("wispr_flow");
   const [voiceAnswer, setVoiceAnswer] = useState<VoiceAnswer | null>(null);
   const [reviewSession, setReviewSession] = useState<ReviewSessionState | null>(null);
   const [savedTransaction, setSavedTransaction] = useState<Transaction | null>(null);
+  const [savedPartialSale, setSavedPartialSale] = useState<PartialSaleOut | null>(null);
+  const [autoGenerateInvoiceOnSave, setAutoGenerateInvoiceOnSave] = useState<boolean>(false);
   const [selectedCustomerId, setSelectedCustomerId] = useState<number | null>(null);
+  const [quickMicOpen, setQuickMicOpen] = useState<boolean>(false);
   const [dataVersion, setDataVersion] = useState<number>(0);
 
   const navigate = useCallback((next: AppPage) => {
@@ -65,7 +76,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const data = await api.getSettings();
       setSettings(data);
     } catch {
-      // Keep default settings if backend is starting up
+      // Keep defaults during startup
     }
   }, []);
 
@@ -113,8 +124,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setReviewSession,
         savedTransaction,
         setSavedTransaction,
+        savedPartialSale,
+        setSavedPartialSale,
+        autoGenerateInvoiceOnSave,
+        setAutoGenerateInvoiceOnSave,
         selectedCustomerId,
         setSelectedCustomerId,
+        quickMicOpen,
+        setQuickMicOpen,
         dataVersion,
         bumpDataVersion,
       }}

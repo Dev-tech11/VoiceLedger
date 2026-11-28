@@ -1,13 +1,12 @@
 import React, { useEffect, useState } from "react";
 import {
   ArrowDownLeft,
-  ArrowRight,
   ArrowUpRight,
-  AudioWaveform,
   BarChart3,
   Clock,
   CreditCard,
   Database,
+  FileText,
   Mic,
   Sparkles,
   Users,
@@ -15,10 +14,12 @@ import {
 } from "lucide-react";
 import { api } from "../api/client";
 import { EmptyState } from "../components/EmptyState";
+import { InvoiceModal } from "../components/InvoiceModal";
 import { MetricCard } from "../components/MetricCard";
 import { DemoBadge, TransactionTypeBadge } from "../components/StatusBadge";
+import { VoiceCapturePanel } from "../components/VoiceCapturePanel";
 import { useApp } from "../context/AppContext";
-import type { DashboardSummary } from "../types/ledger";
+import type { DashboardSummary, Invoice, Transaction } from "../types/ledger";
 import { formatDateShort, formatINR } from "../utils/format";
 
 export const DashboardPage: React.FC = () => {
@@ -34,6 +35,8 @@ export const DashboardPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [demoBusy, setDemoBusy] = useState(false);
+  const [activeInvoice, setActiveInvoice] = useState<Invoice | null>(null);
+  const [invoiceBusyId, setInvoiceBusyId] = useState<number | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -79,9 +82,23 @@ export const DashboardPage: React.FC = () => {
     }
   };
 
-  const openVoiceWithStarter = (starter: string) => {
+  const handleOpenInvoice = async (tx: Transaction) => {
+    setInvoiceBusyId(tx.id);
+    try {
+      const inv = await api.createOrGetInvoice({ transaction_id: tx.id });
+      setActiveInvoice(inv);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not open invoice.");
+    } finally {
+      setInvoiceBusyId(null);
+    }
+  };
+
+  const prefillVoice = (starter: string) => {
     setVoiceTranscript(starter);
-    navigate("voice");
+    const el = document.getElementById("voiceledger-transcript-input");
+    el?.focus();
+    window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   return (
@@ -95,9 +112,6 @@ export const DashboardPage: React.FC = () => {
           <h1 className="mt-1 text-2xl sm:text-3xl font-bold tracking-tight text-ink">
             {settings.business_name}
           </h1>
-          <p className="text-sm text-ink-muted mt-0.5">
-            Speak your daily sales, expenses, and customer credit with Wispr Flow.
-          </p>
         </div>
 
         {summary && summary.demo_transactions_count > 0 && (
@@ -118,47 +132,8 @@ export const DashboardPage: React.FC = () => {
         )}
       </div>
 
-      {/* Prominent Speak to VoiceLedger Hero Card */}
-      <section className="rounded-2xl bg-forest text-white p-5 sm:p-7 shadow-card relative overflow-hidden">
-        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-5">
-          <div className="space-y-2 max-w-xl">
-            <div className="inline-flex items-center gap-2 rounded-full bg-white/10 px-3 py-1 text-xs font-medium text-mint">
-              <Mic className="w-3.5 h-3.5" />
-              <span>Voice-First Bookkeeping · தமிழ் &amp; English</span>
-            </div>
-            <h2 className="text-xl sm:text-2xl font-bold tracking-tight">
-              Speak to VoiceLedger
-            </h2>
-            <p className="text-sm text-white/85 leading-relaxed">
-              Open the Voice Assistant, focus the transcript field, and activate{" "}
-              <strong className="font-semibold text-white">Wispr Flow</strong> to record sales,
-              expenses, customer credit, or ask balance questions.
-            </p>
-            <div className="pt-2 flex flex-wrap gap-3">
-              <button
-                type="button"
-                onClick={() => navigate("voice")}
-                className="inline-flex items-center justify-center gap-2 rounded-xl bg-white text-forest px-5 py-3 text-sm font-bold hover:bg-mint transition-colors min-h-[44px]"
-              >
-                <Mic className="w-4 h-4" />
-                <span>Dictate with Wispr Flow</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => openVoiceWithStarter("")}
-                className="inline-flex items-center justify-center gap-2 rounded-xl border border-white/25 bg-white/10 text-white px-4 py-3 text-sm font-semibold hover:bg-white/15 transition-colors min-h-[44px]"
-              >
-                <span>Ask Business Question</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-
-          <div className="hidden md:flex items-center justify-center w-28 h-28 rounded-2xl bg-white/10 border border-white/15 shrink-0">
-            <AudioWaveform className="w-12 h-12 text-mint" />
-          </div>
-        </div>
-      </section>
+      {/* ABOVE-THE-FOLD VOICE-FIRST HERO WORKSPACE */}
+      <VoiceCapturePanel variant="hero" />
 
       {error && (
         <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">
@@ -177,8 +152,8 @@ export const DashboardPage: React.FC = () => {
         <>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <MetricCard
-              title="Today's Sales"
-              subtitle="இன்றைய விற்பனை (Cash)"
+              title="Today's Cash Sales"
+              subtitle="இன்றைய ரொக்க விற்பனை"
               value={formatINR(summary.today_sales)}
               hint={`All-time sales: ${formatINR(summary.total_sales_all_time)}`}
               tone="mint"
@@ -214,19 +189,22 @@ export const DashboardPage: React.FC = () => {
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <button
               type="button"
-              onClick={() => openVoiceWithStarter("Today sales ")}
+              onClick={() => prefillVoice("Today sales ")}
               className="card-surface p-3.5 text-left hover:border-forest/40 transition-colors min-h-[68px]"
             >
-              <div className="text-xs font-semibold text-forest">Record Sale</div>
+              <div className="text-xs font-semibold text-forest">Dictate Sale</div>
               <div className="text-[11px] text-ink-muted mt-0.5">விற்பனை பதிவு</div>
             </button>
             <button
               type="button"
-              onClick={() => openVoiceWithStarter("Innaiku expense ")}
+              onClick={() => navigate("invoices")}
               className="card-surface p-3.5 text-left hover:border-forest/40 transition-colors min-h-[68px]"
             >
-              <div className="text-xs font-semibold text-red-700">Record Expense</div>
-              <div className="text-[11px] text-ink-muted mt-0.5">செலவு பதிவு</div>
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-ink">Invoices</span>
+                <FileText className="w-3.5 h-3.5 text-forest" />
+              </div>
+              <div className="text-[11px] text-ink-muted mt-0.5">பில் &amp; WhatsApp</div>
             </button>
             <button
               type="button"
@@ -256,16 +234,16 @@ export const DashboardPage: React.FC = () => {
             <EmptyState
               icon={<Database className="w-6 h-6" />}
               title="Your ledger is clean and ready"
-              description="All totals above are ₹0 from your real SQLite database. Dictate your first transaction with Wispr Flow, or load clearly labelled sample demo records to explore."
+              description="All totals above are ₹0 from your SQLite database. Tap the circular mic above to speak your first transaction, or load clearly labelled demo data."
               action={
                 <div className="flex flex-wrap items-center justify-center gap-3">
                   <button
                     type="button"
-                    onClick={() => navigate("voice")}
+                    onClick={() => prefillVoice("Today sales 2000 rupees.")}
                     className="btn-primary"
                   >
                     <Mic className="w-4 h-4" />
-                    <span>Record First Transaction</span>
+                    <span>Try Sample Phrase</span>
                   </button>
                   <button
                     type="button"
@@ -287,7 +265,7 @@ export const DashboardPage: React.FC = () => {
                   <div>
                     <h2 className="text-base font-bold text-ink">Recent Transactions</h2>
                     <p className="text-xs text-ink-muted">
-                      Derived directly from saved database entries
+                      Saved SQLite records — tap Invoice on any sale or credit entry
                     </p>
                   </div>
                   <button
@@ -323,7 +301,18 @@ export const DashboardPage: React.FC = () => {
                           {formatDateShort(tx.transaction_date)}
                         </p>
                       </div>
-                      <div className="text-right shrink-0">
+                      <div className="flex items-center gap-3 shrink-0">
+                        {tx.transaction_type !== "expense" && (
+                          <button
+                            type="button"
+                            disabled={invoiceBusyId === tx.id}
+                            onClick={() => handleOpenInvoice(tx)}
+                            className="hidden sm:inline-flex items-center gap-1 rounded-lg border border-mint-border bg-mint/60 px-2.5 py-1.5 text-[11px] font-semibold text-forest hover:bg-mint"
+                          >
+                            <FileText className="w-3 h-3" />
+                            <span>{invoiceBusyId === tx.id ? "..." : "Invoice"}</span>
+                          </button>
+                        )}
                         <div
                           className={`text-sm font-bold ${
                             tx.transaction_type === "expense"
@@ -398,6 +387,10 @@ export const DashboardPage: React.FC = () => {
           )}
         </>
       ) : null}
+
+      {activeInvoice && (
+        <InvoiceModal invoice={activeInvoice} onClose={() => setActiveInvoice(null)} />
+      )}
     </div>
   );
 };
