@@ -15,10 +15,16 @@ from app.models import Customer, Invoice, Transaction
 from app.query_engine import get_or_create_customer
 
 
-def load_demo_data(db: Session, reference_date: date | None = None) -> dict[str, int]:
+def load_demo_data(
+    db: Session, reference_date: date | None = None, session_id: str = "local"
+) -> dict[str, int]:
     """Insert clearly labelled sample records if not already loaded."""
     existing_demo = db.scalar(
-        select(Transaction.id).where(Transaction.is_demo.is_(True), Transaction.is_deleted.is_(False))
+        select(Transaction.id).where(
+            Transaction.session_id == session_id,
+            Transaction.is_demo.is_(True),
+            Transaction.is_deleted.is_(False),
+        )
     )
     if existing_demo is not None:
         return {"inserted_transactions": 0, "already_loaded": 1}
@@ -35,7 +41,9 @@ def load_demo_data(db: Session, reference_date: date | None = None) -> dict[str,
     ]
     cust_map: dict[str, Customer] = {}
     for name, phone, notes in sample_customers:
-        cust = get_or_create_customer(db, customer_name=name, is_demo=True)
+        cust = get_or_create_customer(
+            db, customer_name=name, is_demo=True, session_id=session_id
+        )
         if cust:
             if not cust.phone and phone:
                 cust.phone = phone
@@ -139,6 +147,7 @@ def load_demo_data(db: Session, reference_date: date | None = None) -> dict[str,
     for idx, item in enumerate(samples):
         cust = item["customer"]
         tx = Transaction(
+            session_id=session_id,
             transaction_type=item["transaction_type"],
             amount=item["amount"],
             description=item["description"],
@@ -148,7 +157,7 @@ def load_demo_data(db: Session, reference_date: date | None = None) -> dict[str,
             raw_transcript=item["raw_transcript"],
             input_source="demo",
             language=item["language"],
-            client_request_id=f"demo-seed-{today.isoformat()}-{idx}",
+            client_request_id=f"demo-seed-{session_id[:12]}-{today.isoformat()}-{idx}",
             is_demo=True,
         )
         db.add(tx)
@@ -157,16 +166,25 @@ def load_demo_data(db: Session, reference_date: date | None = None) -> dict[str,
     return {"inserted_transactions": len(samples), "already_loaded": 0}
 
 
-def clear_demo_data(db: Session) -> dict[str, int]:
+def clear_demo_data(db: Session, session_id: str = "local") -> dict[str, int]:
     """Remove clearly labelled demo records while preserving all real user entries."""
-    db.execute(delete(Invoice).where(Invoice.is_demo.is_(True)))
-    tx_res = db.execute(delete(Transaction).where(Transaction.is_demo.is_(True)))
+    db.execute(
+        delete(Invoice).where(Invoice.session_id == session_id, Invoice.is_demo.is_(True))
+    )
+    tx_res = db.execute(
+        delete(Transaction).where(
+            Transaction.session_id == session_id, Transaction.is_demo.is_(True)
+        )
+    )
     # Only delete demo customers that have no real transactions linked
-    demo_custs = db.scalars(select(Customer).where(Customer.is_demo.is_(True))).all()
+    demo_custs = db.scalars(
+        select(Customer).where(Customer.session_id == session_id, Customer.is_demo.is_(True))
+    ).all()
     deleted_custs = 0
     for cust in demo_custs:
         real_tx = db.scalar(
             select(Transaction.id).where(
+                Transaction.session_id == session_id,
                 Transaction.customer_id == cust.id,
                 Transaction.is_demo.is_(False),
                 Transaction.is_deleted.is_(False),

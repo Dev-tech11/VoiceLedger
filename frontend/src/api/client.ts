@@ -9,6 +9,7 @@ import type {
   InvoiceSummary,
   PartialSaleOut,
   ReportsResponse,
+  SessionInfo,
   Transaction,
   TransactionType,
   VoiceAnswer,
@@ -25,8 +26,11 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+let sessionBootstrapPromise: Promise<SessionInfo | null> | null = null;
+
+async function rawRequest<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, {
+    credentials: "include",
     headers: {
       "Content-Type": "application/json",
       ...(init?.headers || {}),
@@ -55,8 +59,29 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await response.json()) as T;
 }
 
+export function initSessionOnce(): Promise<SessionInfo | null> {
+  if (!sessionBootstrapPromise) {
+    sessionBootstrapPromise = rawRequest<SessionInfo>("/api/session").catch(() => null);
+  }
+  return sessionBootstrapPromise;
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  if (path !== "/api/session" && path !== "/api/health") {
+    await initSessionOnce();
+  }
+  return rawRequest<T>(path, init);
+}
+
 export const api = {
-  health: () => request<{ status: string; database: string }>("/api/health"),
+  initSession: () => initSessionOnce(),
+  health: () =>
+    request<{
+      status: string;
+      database: string;
+      storage_backend?: string;
+      public_demo_mode?: boolean;
+    }>("/api/health"),
 
   getDashboard: () => request<DashboardSummary>("/api/reports/dashboard"),
 

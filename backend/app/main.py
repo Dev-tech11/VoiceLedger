@@ -4,9 +4,10 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import select
 
 from app.config import settings
-from app.database import SessionLocal, engine, ensure_schema_migrations
+from app.database import SessionLocal, ensure_initialized
 from app.models import AppSetting
 from app.routers import (
     customers,
@@ -17,26 +18,31 @@ from app.routers import (
     transactions,
     voice,
 )
+from app.session import LOCAL_SESSION_ID
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """Run safe schema migrations and initialize default settings row on startup."""
-    ensure_schema_migrations(engine)
-    db = SessionLocal()
-    try:
-        if not db.get(AppSetting, 1):
-            db.add(AppSetting(id=1))
-            db.commit()
-    finally:
-        db.close()
+    """Run safe schema migrations and initialize local settings row on startup."""
+    ensure_initialized()
+    if not settings.PUBLIC_DEMO_MODE:
+        db = SessionLocal()
+        try:
+            existing = db.scalar(
+                select(AppSetting).where(AppSetting.session_id == LOCAL_SESSION_ID)
+            )
+            if not existing:
+                db.add(AppSetting(session_id=LOCAL_SESSION_ID))
+                db.commit()
+        finally:
+            db.close()
     yield
 
 
 app = FastAPI(
     title="VoiceLedger API",
     description="Voice-first bookkeeping and invoice backend for Indian micro and small businesses.",
-    version="2.1.0",
+    version="2.2.0",
     lifespan=lifespan,
 )
 

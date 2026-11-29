@@ -6,6 +6,7 @@ import type {
   CustomerSummary,
   PartialSaleOut,
   ReviewSessionState,
+  SessionInfo,
   Transaction,
   VoiceAnswer,
 } from "../types/ledger";
@@ -14,6 +15,7 @@ interface AppContextValue {
   page: AppPage;
   navigate: (next: AppPage) => void;
   settings: AppSettings;
+  sessionInfo: SessionInfo | null;
   refreshSettings: () => Promise<void>;
   updateSettings: (patch: Partial<AppSettings>) => Promise<void>;
   customers: CustomerSummary[];
@@ -52,6 +54,7 @@ const AppContext = createContext<AppContextValue | null>(null);
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [page, setPage] = useState<AppPage>("dashboard");
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [sessionInfo, setSessionInfo] = useState<SessionInfo | null>(null);
   const [customers, setCustomers] = useState<CustomerSummary[]>([]);
   const [voiceTranscript, setVoiceTranscript] = useState<string>("");
   const [voiceInputSource, setVoiceInputSource] = useState<
@@ -100,8 +103,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [refreshCustomers]);
 
   useEffect(() => {
-    void refreshSettings();
-    void refreshCustomers();
+    void (async () => {
+      const info = await api.initSession();
+      if (info) {
+        setSessionInfo(info);
+      }
+      await Promise.all([refreshSettings(), refreshCustomers()]);
+    })();
   }, [refreshSettings, refreshCustomers]);
 
   return (
@@ -110,6 +118,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         page,
         navigate,
         settings,
+        sessionInfo,
         refreshSettings,
         updateSettings,
         customers,

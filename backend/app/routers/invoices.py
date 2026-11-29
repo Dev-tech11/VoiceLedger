@@ -7,23 +7,41 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.database import get_db
 from app.models import AppSetting, Invoice, Transaction
 from app.query_engine import get_or_create_customer
 from app.schemas import InvoiceCreate, InvoiceOut, InvoiceSummary
+from app.session import enforce_session_quota, get_session_id
 
 router = APIRouter(prefix="/api/invoices", tags=["invoices"])
 
 
-def _next_invoice_number(db: Session, inv_date: date) -> str:
+def _get_session_invoice(db: Session, invoice_id: int, session_id: str) -> Invoice:
+    inv = db.scalar(
+        select(Invoice).where(Invoice.id == invoice_id, Invoice.session_id == session_id)
+    )
+    if not inv:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice not found.")
+    return inv
+
+
+def _next_invoice_number(db: Session, inv_date: date, session_id: str) -> str:
     prefix = f"INV-{inv_date.strftime('%Y%m%d')}-"
     existing_count = db.scalar(
-        select(func.count(Invoice.id)).where(Invoice.invoice_number.like(f"{prefix}%"))
+        select(func.count(Invoice.id)).where(
+            Invoice.session_id == session_id,
+            Invoice.invoice_number.like(f"{prefix}%"),
+        )
     ) or 0
     seq = existing_count + 1
     while True:
         candidate = f"{prefix}{seq:04d}"
-        clash = db.scalar(select(Invoice.id).where(Invoice.invoice_number == candidate))
+        clash = db.scalar(
+            select(Invoice.id).where(
+                Invoice.session_id == session_id, Invoice.invoice_number == candidate
+            )
+        )
         if clash is None:
             return candidate
         seq += 1
@@ -41,9 +59,10 @@ def list_invoices(
     include_voided: bool = Query(default=True),
     limit: int = Query(default=200, ge=1, le=500),
     db: Session = Depends(get_db),
+    session_id: str = Depends(get_session_id),
 ):
-    """List persistent generated invoices with status and search filters."""
-    stmt = select(Invoice)
+    """List persistent generated invoices with status and search filters for this session."""
+    stmt = select(Invoice).where(Invoice.session_id == session_id)
     if customer_id is not None:
         stmt = stmt.where(Invoice.customer_id == customer_id)
 
@@ -72,9 +91,14 @@ def list_invoices(
 
 
 @router.get("/summary", response_model=InvoiceSummary)
-def get_invoice_summary(db: Session = Depends(get_db)):
+def get_invoice_summary(
+    db: Session = Depends(get_db),
+    session_id: str = Depends(get_session_id),
+):
     """Compute invoice counts and active financial totals (excluding voided and archived invoices)."""
-    all_invoices = list(db.scalars(select(Invoice)).all())
+    all_invoices = list(
+        db.scalars(select(Invoice).where(Invoice.session_id == session_id)).all()
+    )
     active = [inv for inv in all_invoices if inv.status == "active"]
     voided = [inv for inv in all_invoices if inv.status == "voided"]
     archived = [inv for inv in all_invoices if inv.status == "archived"]
@@ -90,55 +114,76 @@ def get_invoice_summary(db: Session = Depends(get_db)):
 
 
 @router.get("/by-transaction/{transaction_id}", response_model=InvoiceOut)
-def get_invoice_by_transaction(transaction_id: int, db: Session = Depends(get_db)):
+def get_invoice_by_transaction(
+    transaction_id: int,
+    db: Session = Depends(get_db),
+    session_id: str = Depends(get_session_id),
+):
     """Fetch existing invoice linked to a saved transaction or its partial-sale batch."""
-    tx = db.get(Transaction, transaction_id)
+    tx = db.scalar(
+        select(Transaction).where(
+            Transaction.id == transaction_id, Transaction.session_id == session_id
+        )
+    )
     if not tx or tx.is_deleted:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Transaction not found.")
 
-    inv = db.scalar(select(Invoice).where(Invoice.transaction_id == transaction_id))
+    inv = db.scalar(
+        select(Invoice).where(
+            Invoice.session_id == session_id, Invoice.transaction_id == transaction_id
+        )
+    )
     if not inv and tx.batch_id:
-        inv = db.scalar(select(Invoice).where(Invoice.batch_id == tx.batch_id))
+        inv = db.scalar(
+            select(Invoice).where(
+                Invoice.session_id == session_id, Invoice.batch_id == tx.batch_id
+            )
+        )
     if not inv:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice not found for transaction.")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Invoice not found for transaction."
+        )
     return inv
 
 
 @router.get("/{invoice_id}", response_model=InvoiceOut)
-def get_invoice(invoice_id: int, db: Session = Depends(get_db)):
-    """Get a single invoice by ID."""
-    inv = db.get(Invoice, invoice_id)
-    if not inv:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice not found.")
-    return inv
+def get_invoice(
+    invoice_id: int,
+    db: Session = Depends(get_db),
+    session_id: str = Depends(get_session_id),
+):
+    """Get a single invoice by ID inside this session."""
+    return _get_session_invoice(db, invoice_id, session_id)
 
 
 @router.post("/{invoice_id}/archive", response_model=InvoiceOut)
-def archive_voided_invoice(invoice_id: int, db: Session = Depends(get_db)):
+def archive_voided_invoice(
+    invoice_id: int,
+    db: Session = Depends(get_db),
+    session_id: str = Depends(get_session_id),
+):
     """Archive a voided invoice without modifying transactions or customer balances."""
-    inv = db.get(Invoice, invoice_id)
-    if not inv:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice not found.")
+    inv = _get_session_invoice(db, invoice_id, session_id)
     if inv.status != "voided":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Only voided invoices can be archived.",
         )
     inv.status = "archived"
-    inv.sync_note = (
-        inv.sync_note or "Voided invoice archived for audit history."
-    )
+    inv.sync_note = inv.sync_note or "Voided invoice archived for audit history."
     db.commit()
     db.refresh(inv)
     return inv
 
 
 @router.post("/{invoice_id}/restore", response_model=InvoiceOut)
-def restore_archived_invoice(invoice_id: int, db: Session = Depends(get_db)):
+def restore_archived_invoice(
+    invoice_id: int,
+    db: Session = Depends(get_db),
+    session_id: str = Depends(get_session_id),
+):
     """Restore an archived invoice back to Voided status without changing balances."""
-    inv = db.get(Invoice, invoice_id)
-    if not inv:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice not found.")
+    inv = _get_session_invoice(db, invoice_id, session_id)
     if inv.status != "archived":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -155,6 +200,7 @@ def delete_demo_invoice(
     invoice_id: int,
     confirm: bool = Query(default=False),
     db: Session = Depends(get_db),
+    session_id: str = Depends(get_session_id),
 ):
     """Permanently delete ONLY explicitly marked demo/test invoices with confirmation."""
     if not confirm:
@@ -162,9 +208,7 @@ def delete_demo_invoice(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Explicit confirmation (?confirm=true) is required before deleting a demo invoice.",
         )
-    inv = db.get(Invoice, invoice_id)
-    if not inv:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice not found.")
+    inv = _get_session_invoice(db, invoice_id, session_id)
     if not inv.is_demo:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -179,14 +223,23 @@ def delete_demo_invoice(
 
 
 @router.post("", response_model=InvoiceOut, status_code=status.HTTP_201_CREATED)
-def create_or_get_invoice(payload: InvoiceCreate, db: Session = Depends(get_db)):
+def create_or_get_invoice(
+    payload: InvoiceCreate,
+    db: Session = Depends(get_db),
+    session_id: str = Depends(get_session_id),
+):
     """Generate a persistent invoice from a saved transaction without creating duplicate transactions."""
-    setting = db.get(AppSetting, 1)
+    setting = db.scalar(select(AppSetting).where(AppSetting.session_id == session_id))
     business_name = setting.business_name if setting else "Sri Lakshmi Kirana Store"
 
     tx: Optional[Transaction] = None
     if payload.transaction_id is not None:
-        tx = db.get(Transaction, payload.transaction_id)
+        tx = db.scalar(
+            select(Transaction).where(
+                Transaction.id == payload.transaction_id,
+                Transaction.session_id == session_id,
+            )
+        )
         if not tx or tx.is_deleted:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail="Linked transaction not found."
@@ -197,9 +250,17 @@ def create_or_get_invoice(payload: InvoiceCreate, db: Session = Depends(get_db))
                 detail="Invoices cannot be generated for business expense entries.",
             )
 
-        existing_inv = db.scalar(select(Invoice).where(Invoice.transaction_id == tx.id))
+        existing_inv = db.scalar(
+            select(Invoice).where(
+                Invoice.session_id == session_id, Invoice.transaction_id == tx.id
+            )
+        )
         if not existing_inv and tx.batch_id:
-            existing_inv = db.scalar(select(Invoice).where(Invoice.batch_id == tx.batch_id))
+            existing_inv = db.scalar(
+                select(Invoice).where(
+                    Invoice.session_id == session_id, Invoice.batch_id == tx.batch_id
+                )
+            )
         if existing_inv:
             if existing_inv.status == "active":
                 if payload.customer_name and payload.customer_name.strip():
@@ -211,6 +272,10 @@ def create_or_get_invoice(payload: InvoiceCreate, db: Session = Depends(get_db))
                 db.commit()
                 db.refresh(existing_inv)
             return existing_inv
+
+    enforce_session_quota(
+        db, Invoice, session_id, settings.DEMO_MAX_INVOICES_PER_SESSION, "invoices"
+    )
 
     if tx is not None:
         inv_date = payload.invoice_date or tx.transaction_date
@@ -245,13 +310,18 @@ def create_or_get_invoice(payload: InvoiceCreate, db: Session = Depends(get_db))
         cust_obj = tx.customer
         if not cust_obj and cust_name != "Walk-in Customer":
             cust_obj = get_or_create_customer(
-                db, customer_name=cust_name, customer_phone=cust_phone, is_demo=tx.is_demo
+                db,
+                customer_name=cust_name,
+                customer_phone=cust_phone,
+                is_demo=tx.is_demo,
+                session_id=session_id,
             )
         elif cust_obj and cust_phone and not cust_obj.phone:
             cust_obj.phone = cust_phone
 
         inv = Invoice(
-            invoice_number=_next_invoice_number(db, inv_date),
+            session_id=session_id,
+            invoice_number=_next_invoice_number(db, inv_date, session_id),
             transaction_id=tx.id,
             batch_id=tx.batch_id,
             business_name=business_name,
@@ -287,12 +357,18 @@ def create_or_get_invoice(payload: InvoiceCreate, db: Session = Depends(get_db))
         cust_name = (payload.customer_name or "").strip() or "Walk-in Customer"
         cust_phone = payload.customer_phone.strip() if payload.customer_phone else None
         cust_obj = (
-            get_or_create_customer(db, customer_name=cust_name, customer_phone=cust_phone)
+            get_or_create_customer(
+                db,
+                customer_name=cust_name,
+                customer_phone=cust_phone,
+                session_id=session_id,
+            )
             if cust_name != "Walk-in Customer"
             else None
         )
         inv = Invoice(
-            invoice_number=_next_invoice_number(db, inv_date),
+            session_id=session_id,
+            invoice_number=_next_invoice_number(db, inv_date, session_id),
             transaction_id=None,
             batch_id=None,
             business_name=business_name,

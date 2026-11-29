@@ -328,3 +328,103 @@ def test_safe_schema_migration_preserves_legacy_rows(tmp_path):
         row = c.exec_driver_sql("SELECT amount, description FROM transactions WHERE id=1").fetchone()
         assert row == (500.0, "Legacy sale")
     eng.dispose()
+
+
+def test_database_url_normalization():
+    from app.config import _normalize_database_url
+
+    assert _normalize_database_url("postgres://user:pass@ep.neon.tech/neondb?sslmode=require").startswith(
+        "postgresql+psycopg://"
+    )
+    assert _normalize_database_url("postgresql://user:pass@ep.neon.tech/neondb").startswith(
+        "postgresql+psycopg://"
+    )
+
+
+def test_public_demo_multi_session_isolation(client, db_session, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app.config import settings
+    from app.database import get_db
+    from app.main import app
+    from app.session import SESSION_COOKIE_NAME
+
+    monkeypatch.setattr(settings, "PUBLIC_DEMO_MODE", True)
+    monkeypatch.setattr(settings, "SESSION_SECRET", "test-only-isolation-secret-key-123456")
+
+    def override_db():
+        yield db_session
+
+    app.dependency_overrides[get_db] = override_db
+    try:
+        with TestClient(app) as client_a, TestClient(app) as client_b:
+            s_a = client_a.get("/api/session")
+            s_b = client_b.get("/api/session")
+            assert s_a.status_code == 200 and s_a.json()["public_demo_mode"] is True
+            assert s_b.status_code == 200 and s_b.json()["public_demo_mode"] is True
+            assert s_a.cookies.get(SESSION_COOKIE_NAME) != s_b.cookies.get(SESSION_COOKIE_NAME)
+
+            # Session A creates shop settings, credit transaction, and invoice for Ravi
+            assert client_a.put("/api/settings", json={"business_name": "Session A Store"}).status_code == 200
+            tx_a = client_a.post(
+                "/api/transactions",
+                json={
+                    "transaction_type": "credit_given",
+                    "amount": 500,
+                    "description": "Rice 10kg",
+                    "customer_name": "Ravi",
+                    "transaction_date": TODAY,
+                    "input_source": "manual",
+                    "language": "en",
+                },
+            )
+            assert tx_a.status_code == 201
+            tx_a_id = tx_a.json()["id"]
+            cust_a_id = tx_a.json()["customer_id"]
+
+            inv_a = client_a.post("/api/invoices", json={"transaction_id": tx_a_id})
+            assert inv_a.status_code == 201
+            inv_a_id = inv_a.json()["id"]
+            inv_a_num = inv_a.json()["invoice_number"]
+
+            # Session B must see completely empty state and default settings
+            assert client_b.get("/api/transactions").json() == []
+            assert client_b.get("/api/customers").json() == []
+            assert client_b.get("/api/invoices").json() == []
+            assert client_b.get("/api/settings").json()["business_name"] == "Sri Lakshmi Kirana Store"
+            q_b = client_b.post("/api/voice/query", json={"question": "How much does Ravi owe?"}).json()
+            assert q_b["records_count"] == 0
+
+            # Session B cannot read, mutate, or delete Session A IDs
+            assert client_b.get(f"/api/transactions/{tx_a_id}").status_code == 404
+            assert client_b.put(f"/api/transactions/{tx_a_id}", json={"amount": 1}).status_code == 404
+            assert client_b.delete(f"/api/transactions/{tx_a_id}?confirm=true").status_code == 404
+            assert client_b.get(f"/api/customers/{cust_a_id}").status_code == 404
+            assert client_b.get(f"/api/invoices/{inv_a_id}").status_code == 404
+
+            # Session B can independently use the exact same customer name & invoice sequence
+            tx_b = client_b.post(
+                "/api/transactions",
+                json={
+                    "transaction_type": "credit_given",
+                    "amount": 250,
+                    "description": "Sugar 5kg",
+                    "customer_name": "Ravi",
+                    "transaction_date": TODAY,
+                    "input_source": "manual",
+                    "language": "en",
+                },
+            )
+            assert tx_b.status_code == 201
+            assert tx_b.json()["customer_id"] != cust_a_id
+            inv_b = client_b.post("/api/invoices", json={"transaction_id": tx_b.json()["id"]})
+            assert inv_b.status_code == 201
+            assert inv_b.json()["invoice_number"] == inv_a_num
+
+            # Tampered session cookies must be rejected with 401
+            tampered = TestClient(app)
+            tampered.cookies.set(SESSION_COOKIE_NAME, "0" * 32 + ".tamperedsig")
+            assert tampered.get("/api/transactions").status_code == 401
+    finally:
+        app.dependency_overrides.clear()
+

@@ -52,12 +52,17 @@ def get_or_create_customer(
     customer_id: Optional[int] = None,
     customer_phone: Optional[str] = None,
     is_demo: bool = False,
+    session_id: str = "local",
 ) -> Optional[Customer]:
     """Resolve an existing customer by ID, exact normalized name, or confirmed alias; never fuzzy-merge."""
     clean_phone = customer_phone.strip() if customer_phone and customer_phone.strip() else None
 
     if customer_id is not None:
-        existing_by_id = db.get(Customer, customer_id)
+        existing_by_id = db.scalar(
+            select(Customer).where(
+                Customer.id == customer_id, Customer.session_id == session_id
+            )
+        )
         if existing_by_id:
             if clean_phone and not existing_by_id.phone:
                 existing_by_id.phone = clean_phone
@@ -68,20 +73,30 @@ def get_or_create_customer(
 
     clean_name = " ".join(customer_name.strip().split())
     norm = normalize_name(clean_name)
-    existing = db.scalar(select(Customer).where(Customer.normalized_name == norm))
+    existing = db.scalar(
+        select(Customer).where(
+            Customer.normalized_name == norm, Customer.session_id == session_id
+        )
+    )
     if existing:
         if clean_phone and not existing.phone:
             existing.phone = clean_phone
         return existing
 
     # Check confirmed customer aliases
-    alias_row = db.scalar(select(CustomerAlias).where(CustomerAlias.normalized_alias == norm))
+    alias_row = db.scalar(
+        select(CustomerAlias).where(
+            CustomerAlias.normalized_alias == norm,
+            CustomerAlias.session_id == session_id,
+        )
+    )
     if alias_row and alias_row.customer:
         if clean_phone and not alias_row.customer.phone:
             alias_row.customer.phone = clean_phone
         return alias_row.customer
 
     created = Customer(
+        session_id=session_id,
         name=clean_name,
         normalized_name=norm,
         phone=clean_phone,
@@ -96,9 +111,11 @@ def get_customer_outstanding_balance(
     db: Session,
     customer_id: int,
     exclude_transaction_id: Optional[int] = None,
+    session_id: str = "local",
 ) -> float:
     """Compute customer's exact current outstanding credit balance from active transactions."""
     stmt = select(Transaction).where(
+        Transaction.session_id == session_id,
         Transaction.customer_id == customer_id,
         Transaction.is_deleted.is_(False),
     )
@@ -123,13 +140,16 @@ def sync_invoices_for_transaction_or_batch(
     if tx.batch_id:
         conditions.append(Invoice.batch_id == tx.batch_id)
 
-    linked_invoices = db.scalars(select(Invoice).where(or_(*conditions))).all()
+    linked_invoices = db.scalars(
+        select(Invoice).where(Invoice.session_id == tx.session_id, or_(*conditions))
+    ).all()
     if not linked_invoices:
         return
 
     if tx.batch_id:
         batch_rows = db.scalars(
             select(Transaction).where(
+                Transaction.session_id == tx.session_id,
                 Transaction.batch_id == tx.batch_id,
                 Transaction.is_deleted.is_(False),
             )
@@ -205,17 +225,24 @@ def sync_invoices_for_transaction_or_batch(
 
 
 def compute_customer_summaries(
-    db: Session, search: Optional[str] = None
+    db: Session, search: Optional[str] = None, session_id: str = "local"
 ) -> list[CustomerSummary]:
     """Compute credit given, repayments received, aliases, and outstanding balance per customer."""
-    customers = db.scalars(select(Customer).order_by(Customer.name.asc())).all()
+    customers = db.scalars(
+        select(Customer)
+        .where(Customer.session_id == session_id)
+        .order_by(Customer.name.asc())
+    ).all()
     txs = db.scalars(
         select(Transaction).where(
+            Transaction.session_id == session_id,
             Transaction.is_deleted.is_(False),
             Transaction.customer_id.is_not(None),
         )
     ).all()
-    aliases = db.scalars(select(CustomerAlias)).all()
+    aliases = db.scalars(
+        select(CustomerAlias).where(CustomerAlias.session_id == session_id)
+    ).all()
 
     by_customer: dict[int, list[Transaction]] = defaultdict(list)
     for tx in txs:
@@ -266,15 +293,23 @@ def compute_customer_summaries(
     return summaries
 
 
-def get_customer_detail(db: Session, customer_id: int) -> Optional[CustomerDetail]:
+def get_customer_detail(
+    db: Session, customer_id: int, session_id: str = "local"
+) -> Optional[CustomerDetail]:
     """Return full customer summary and chronological transactions."""
-    cust = db.get(Customer, customer_id)
+    cust = db.scalar(
+        select(Customer).where(Customer.id == customer_id, Customer.session_id == session_id)
+    )
     if not cust:
         return None
 
     txs = db.scalars(
         select(Transaction)
-        .where(Transaction.customer_id == customer_id, Transaction.is_deleted.is_(False))
+        .where(
+            Transaction.session_id == session_id,
+            Transaction.customer_id == customer_id,
+            Transaction.is_deleted.is_(False),
+        )
         .order_by(Transaction.transaction_date.desc(), Transaction.id.desc())
     ).all()
     cust_aliases = [al.alias for al in cust.aliases]
@@ -316,12 +351,14 @@ def _sum_by_type(txs: list[Transaction]) -> dict[str, float]:
     return {k: round(v, 2) for k, v in totals.items()}
 
 
-def build_dashboard_summary(db: Session, as_of: Optional[date] = None) -> DashboardSummary:
-    """Compute real-time dashboard figures strictly from saved SQLite transactions."""
+def build_dashboard_summary(
+    db: Session, as_of: Optional[date] = None, session_id: str = "local"
+) -> DashboardSummary:
+    """Compute real-time dashboard figures strictly from saved ledger transactions."""
     today = as_of or date.today()
     active_txs = db.scalars(
         select(Transaction)
-        .where(Transaction.is_deleted.is_(False))
+        .where(Transaction.session_id == session_id, Transaction.is_deleted.is_(False))
         .order_by(Transaction.transaction_date.desc(), Transaction.id.desc())
     ).all()
 
@@ -336,7 +373,7 @@ def build_dashboard_summary(db: Session, as_of: Optional[date] = None) -> Dashbo
         all_totals["sale"] + all_totals["repayment"] - all_totals["expense"], 2
     )
 
-    customer_summaries = compute_customer_summaries(db)
+    customer_summaries = compute_customer_summaries(db, session_id=session_id)
     total_outstanding = round(sum(max(c.outstanding_balance, 0.0) for c in customer_summaries), 2)
     demo_count = sum(1 for tx in active_txs if tx.is_demo)
 
@@ -360,12 +397,13 @@ def build_dashboard_summary(db: Session, as_of: Optional[date] = None) -> Dashbo
 
 
 def build_reports(
-    db: Session, start_date: date, end_date: date
+    db: Session, start_date: date, end_date: date, session_id: str = "local"
 ) -> ReportsResponse:
-    """Generate date-filtered cash movement and daily chart points from SQLite."""
+    """Generate date-filtered cash movement and daily chart points from saved transactions."""
     txs = db.scalars(
         select(Transaction)
         .where(
+            Transaction.session_id == session_id,
             Transaction.is_deleted.is_(False),
             Transaction.transaction_date >= start_date,
             Transaction.transaction_date <= end_date,
@@ -403,7 +441,7 @@ def build_reports(
             )
         )
 
-    customer_balances = compute_customer_summaries(db)
+    customer_balances = compute_customer_summaries(db, session_id=session_id)
     current_outstanding = round(
         sum(max(c.outstanding_balance, 0.0) for c in customer_balances), 2
     )
@@ -433,10 +471,15 @@ def answer_business_query(
     db: Session,
     question: str,
     reference_date: Optional[date] = None,
+    session_id: str = "local",
 ) -> VoiceAnswer:
     """Answer a natural-language business or customer balance question using real DB rows."""
     ref = reference_date or date.today()
-    customers = db.execute(select(Customer.id, Customer.name, Customer.phone)).all()
+    customers = db.execute(
+        select(Customer.id, Customer.name, Customer.phone).where(
+            Customer.session_id == session_id
+        )
+    ).all()
     q_type, date_scope, cid, cname = classify_query(question, customers)
 
     if date_scope == "yesterday":
@@ -455,18 +498,29 @@ def answer_business_query(
     if q_type == "customer_balance" and cname:
         matched_customer: Optional[Customer] = None
         if cid is not None:
-            matched_customer = db.get(Customer, cid)
+            matched_customer = db.scalar(
+                select(Customer).where(Customer.id == cid, Customer.session_id == session_id)
+            )
         if not matched_customer:
             norm = normalize_name(cname)
-            matched_customer = db.scalar(select(Customer).where(Customer.normalized_name == norm))
+            matched_customer = db.scalar(
+                select(Customer).where(
+                    Customer.normalized_name == norm, Customer.session_id == session_id
+                )
+            )
         if not matched_customer:
             alias_row = db.scalar(
-                select(CustomerAlias).where(CustomerAlias.normalized_alias == normalize_name(cname))
+                select(CustomerAlias).where(
+                    CustomerAlias.normalized_alias == normalize_name(cname),
+                    CustomerAlias.session_id == session_id,
+                )
             )
             if alias_row:
                 matched_customer = alias_row.customer
         if not matched_customer:
-            all_custs = db.scalars(select(Customer)).all()
+            all_custs = db.scalars(
+                select(Customer).where(Customer.session_id == session_id)
+            ).all()
             for c in all_custs:
                 if normalize_name(cname) in c.normalized_name or c.normalized_name in normalize_name(cname):
                     matched_customer = c
@@ -484,7 +538,7 @@ def answer_business_query(
                 records_count=0,
             )
 
-        detail = get_customer_detail(db, matched_customer.id)
+        detail = get_customer_detail(db, matched_customer.id, session_id=session_id)
         assert detail is not None
         return VoiceAnswer(
             query_type="customer_balance",
@@ -509,7 +563,7 @@ def answer_business_query(
         )
 
     if q_type == "outstanding_total":
-        summaries = compute_customer_summaries(db)
+        summaries = compute_customer_summaries(db, session_id=session_id)
         total_out = round(sum(max(c.outstanding_balance, 0.0) for c in summaries), 2)
         pending_count = sum(1 for c in summaries if c.outstanding_balance > 0)
         return VoiceAnswer(
@@ -521,7 +575,9 @@ def answer_business_query(
             records_count=sum(c.transaction_count for c in summaries),
         )
 
-    stmt = select(Transaction).where(Transaction.is_deleted.is_(False))
+    stmt = select(Transaction).where(
+        Transaction.session_id == session_id, Transaction.is_deleted.is_(False)
+    )
     if target_date is not None:
         stmt = stmt.where(Transaction.transaction_date == target_date)
     txs = db.scalars(stmt).all()

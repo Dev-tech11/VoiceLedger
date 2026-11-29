@@ -194,6 +194,13 @@ export interface AppSettings {
   currency_symbol: string;
 }
 
+export interface SessionInfo {
+  session_active: boolean;
+  public_demo_mode: boolean;
+  storage_backend: "sqlite" | "postgresql";
+  synthetic_demo_only: boolean;
+}
+
 export type AppPage =
   | "dashboard"
   | "voice"

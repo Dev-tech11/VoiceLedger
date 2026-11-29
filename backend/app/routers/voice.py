@@ -16,19 +16,29 @@ from app.schemas import (
     VoiceParseResponse,
     VoiceQueryRequest,
 )
+from app.session import get_session_id
 
 router = APIRouter(prefix="/api/voice", tags=["voice"])
 
 
 @router.post("/parse", response_model=VoiceParseResponse)
 def parse_voice_transcript(
-    payload: VoiceParseRequest, db: Session = Depends(get_db)
+    payload: VoiceParseRequest,
+    db: Session = Depends(get_db),
+    session_id: str = Depends(get_session_id),
 ):
-    """Parse dictated/entered transcript using customers, confirmed aliases, and remembered terms."""
-    existing_customers = db.execute(select(Customer.id, Customer.name, Customer.phone)).all()
+    """Parse dictated/entered transcript using session customers, aliases, and remembered terms."""
+    existing_customers = db.execute(
+        select(Customer.id, Customer.name, Customer.phone).where(
+            Customer.session_id == session_id
+        )
+    ).all()
     alias_rows = db.execute(
-        select(CustomerAlias.alias, Customer.id, Customer.name, Customer.phone).join(
-            Customer, CustomerAlias.customer_id == Customer.id
+        select(CustomerAlias.alias, Customer.id, Customer.name, Customer.phone)
+        .join(Customer, CustomerAlias.customer_id == Customer.id)
+        .where(
+            CustomerAlias.session_id == session_id,
+            Customer.session_id == session_id,
         )
     ).all()
     vocab_rows = db.execute(
@@ -36,7 +46,7 @@ def parse_voice_transcript(
             VocabularyCorrection.spoken_phrase,
             VocabularyCorrection.corrected_phrase,
             VocabularyCorrection.category,
-        )
+        ).where(VocabularyCorrection.session_id == session_id)
     ).all()
 
     parsed = parse_transcript(
@@ -53,7 +63,10 @@ def parse_voice_transcript(
 
     if parsed.intent == "query":
         parsed.answer = answer_business_query(
-            db, question=payload.transcript, reference_date=payload.reference_date
+            db,
+            question=payload.transcript,
+            reference_date=payload.reference_date,
+            session_id=session_id,
         )
 
     return parsed
@@ -61,36 +74,49 @@ def parse_voice_transcript(
 
 @router.post("/query", response_model=VoiceAnswer)
 def query_ledger_by_voice(
-    payload: VoiceQueryRequest, db: Session = Depends(get_db)
+    payload: VoiceQueryRequest,
+    db: Session = Depends(get_db),
+    session_id: str = Depends(get_session_id),
 ):
-    """Answer a natural-language business question strictly from saved SQLite records."""
+    """Answer a natural-language business question strictly from saved session records."""
     return answer_business_query(
-        db, question=payload.question, reference_date=payload.reference_date
+        db,
+        question=payload.question,
+        reference_date=payload.reference_date,
+        session_id=session_id,
     )
 
 
 @router.get("/vocabulary", response_model=list[VocabularyCorrectionOut])
-def list_vocabulary_corrections(db: Session = Depends(get_db)):
-    """List explicitly confirmed vocabulary corrections."""
+def list_vocabulary_corrections(
+    db: Session = Depends(get_db),
+    session_id: str = Depends(get_session_id),
+):
+    """List explicitly confirmed vocabulary corrections for the active session."""
     return list(
         db.scalars(
-            select(VocabularyCorrection).order_by(VocabularyCorrection.use_count.desc())
+            select(VocabularyCorrection)
+            .where(VocabularyCorrection.session_id == session_id)
+            .order_by(VocabularyCorrection.use_count.desc())
         ).all()
     )
 
 
 @router.post("/vocabulary", response_model=VocabularyCorrectionOut, status_code=status.HTTP_201_CREATED)
 def save_vocabulary_correction(
-    payload: VocabularyCorrectionCreate, db: Session = Depends(get_db)
+    payload: VocabularyCorrectionCreate,
+    db: Session = Depends(get_db),
+    session_id: str = Depends(get_session_id),
 ):
-    """Remember a user-confirmed spoken-to-corrected phrase mapping."""
+    """Remember a user-confirmed spoken-to-corrected phrase mapping for this session."""
     spoken = " ".join(payload.spoken_phrase.strip().split())
     corrected = " ".join(payload.corrected_phrase.strip().split())
     norm_spoken = normalize_name(spoken)
 
     existing = db.scalar(
         select(VocabularyCorrection).where(
-            VocabularyCorrection.normalized_spoken == norm_spoken
+            VocabularyCorrection.session_id == session_id,
+            VocabularyCorrection.normalized_spoken == norm_spoken,
         )
     )
     if existing:
@@ -102,6 +128,7 @@ def save_vocabulary_correction(
         return existing
 
     row = VocabularyCorrection(
+        session_id=session_id,
         spoken_phrase=spoken,
         normalized_spoken=norm_spoken,
         corrected_phrase=corrected,

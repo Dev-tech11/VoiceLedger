@@ -1,4 +1,4 @@
-"""Customer credit ledger, contact management, and confirmed alias endpoints."""
+"""Customer credit ledger, contact management, and confirmed alias endpoints scoped per session."""
 
 from typing import Optional
 
@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.database import get_db
 from app.models import Customer, CustomerAlias
 from app.parser import normalize_name
@@ -18,25 +19,51 @@ from app.schemas import (
     CustomerSummary,
     CustomerUpdate,
 )
+from app.session import enforce_session_quota, get_session_id
 
 router = APIRouter(prefix="/api/customers", tags=["customers"])
+
+
+def _get_session_customer(db: Session, customer_id: int, session_id: str) -> Customer:
+    cust = db.scalar(
+        select(Customer).where(Customer.id == customer_id, Customer.session_id == session_id)
+    )
+    if not cust:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Customer not found.")
+    return cust
 
 
 @router.get("", response_model=list[CustomerSummary])
 def list_customers(
     search: Optional[str] = Query(default=None),
     db: Session = Depends(get_db),
+    session_id: str = Depends(get_session_id),
 ):
-    """List all customers with computed credit, repayment, and outstanding balance."""
-    return compute_customer_summaries(db, search=search)
+    """List all session customers with computed credit, repayment, and outstanding balance."""
+    return compute_customer_summaries(db, search=search, session_id=session_id)
 
 
 @router.post("", response_model=CustomerSummary, status_code=status.HTTP_201_CREATED)
-def create_customer(payload: CustomerCreate, db: Session = Depends(get_db)):
-    """Add a new customer to the ledger."""
+def create_customer(
+    payload: CustomerCreate,
+    db: Session = Depends(get_db),
+    session_id: str = Depends(get_session_id),
+):
+    """Add a new customer to the session ledger."""
+    enforce_session_quota(
+        db,
+        Customer,
+        session_id,
+        settings.DEMO_MAX_CUSTOMERS_PER_SESSION,
+        "customers",
+    )
     clean_name = " ".join(payload.name.strip().split())
     norm = normalize_name(clean_name)
-    existing = db.scalar(select(Customer).where(Customer.normalized_name == norm))
+    existing = db.scalar(
+        select(Customer).where(
+            Customer.session_id == session_id, Customer.normalized_name == norm
+        )
+    )
     if existing:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -44,6 +71,7 @@ def create_customer(payload: CustomerCreate, db: Session = Depends(get_db)):
         )
 
     cust = Customer(
+        session_id=session_id,
         name=clean_name,
         normalized_name=norm,
         phone=payload.phone.strip() if payload.phone else None,
@@ -70,9 +98,13 @@ def create_customer(payload: CustomerCreate, db: Session = Depends(get_db)):
 
 
 @router.get("/{customer_id}", response_model=CustomerDetail)
-def get_customer(customer_id: int, db: Session = Depends(get_db)):
+def get_customer(
+    customer_id: int,
+    db: Session = Depends(get_db),
+    session_id: str = Depends(get_session_id),
+):
     """Retrieve a single customer's credit summary and chronological transaction history."""
-    detail = get_customer_detail(db, customer_id)
+    detail = get_customer_detail(db, customer_id, session_id=session_id)
     if not detail:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Customer not found.")
     return detail
@@ -80,18 +112,23 @@ def get_customer(customer_id: int, db: Session = Depends(get_db)):
 
 @router.put("/{customer_id}", response_model=CustomerSummary)
 def update_customer(
-    customer_id: int, payload: CustomerUpdate, db: Session = Depends(get_db)
+    customer_id: int,
+    payload: CustomerUpdate,
+    db: Session = Depends(get_db),
+    session_id: str = Depends(get_session_id),
 ):
     """Update customer name, phone number, or notes."""
-    cust = db.get(Customer, customer_id)
-    if not cust:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Customer not found.")
+    cust = _get_session_customer(db, customer_id, session_id)
 
     if payload.name is not None:
         clean_name = " ".join(payload.name.strip().split())
         norm = normalize_name(clean_name)
         clash = db.scalar(
-            select(Customer).where(Customer.normalized_name == norm, Customer.id != customer_id)
+            select(Customer).where(
+                Customer.session_id == session_id,
+                Customer.normalized_name == norm,
+                Customer.id != customer_id,
+            )
         )
         if clash:
             raise HTTPException(
@@ -107,7 +144,7 @@ def update_customer(
         cust.notes = payload.notes.strip() or None
 
     db.commit()
-    detail = get_customer_detail(db, customer_id)
+    detail = get_customer_detail(db, customer_id, session_id=session_id)
     assert detail is not None
     return CustomerSummary(
         id=detail.id,
@@ -125,13 +162,20 @@ def update_customer(
 
 
 @router.get("/{customer_id}/aliases", response_model=list[CustomerAliasOut])
-def list_customer_aliases(customer_id: int, db: Session = Depends(get_db)):
+def list_customer_aliases(
+    customer_id: int,
+    db: Session = Depends(get_db),
+    session_id: str = Depends(get_session_id),
+):
     """List confirmed aliases for a customer."""
-    cust = db.get(Customer, customer_id)
-    if not cust:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Customer not found.")
+    _get_session_customer(db, customer_id, session_id)
     return list(
-        db.scalars(select(CustomerAlias).where(CustomerAlias.customer_id == customer_id)).all()
+        db.scalars(
+            select(CustomerAlias).where(
+                CustomerAlias.session_id == session_id,
+                CustomerAlias.customer_id == customer_id,
+            )
+        ).all()
     )
 
 
@@ -141,12 +185,13 @@ def list_customer_aliases(customer_id: int, db: Session = Depends(get_db)):
     status_code=status.HTTP_201_CREATED,
 )
 def add_customer_alias(
-    customer_id: int, payload: CustomerAliasCreate, db: Session = Depends(get_db)
+    customer_id: int,
+    payload: CustomerAliasCreate,
+    db: Session = Depends(get_db),
+    session_id: str = Depends(get_session_id),
 ):
     """Save a user-confirmed alternative name or Tamil/English alias for a customer."""
-    cust = db.get(Customer, customer_id)
-    if not cust:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Customer not found.")
+    cust = _get_session_customer(db, customer_id, session_id)
 
     norm_alias = normalize_name(payload.alias)
     if norm_alias == cust.normalized_name:
@@ -156,7 +201,10 @@ def add_customer_alias(
         )
 
     existing = db.scalar(
-        select(CustomerAlias).where(CustomerAlias.normalized_alias == norm_alias)
+        select(CustomerAlias).where(
+            CustomerAlias.session_id == session_id,
+            CustomerAlias.normalized_alias == norm_alias,
+        )
     )
     if existing:
         if existing.customer_id == customer_id:
@@ -167,6 +215,7 @@ def add_customer_alias(
         )
 
     row = CustomerAlias(
+        session_id=session_id,
         customer_id=customer_id,
         alias=payload.alias,
         normalized_alias=norm_alias,

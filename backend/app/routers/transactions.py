@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.database import get_db
 from app.models import Customer, Transaction, TransactionType
 from app.query_engine import (
@@ -24,6 +25,7 @@ from app.schemas import (
     TransactionOut,
     TransactionUpdate,
 )
+from app.session import enforce_session_quota, get_session_id
 
 router = APIRouter(prefix="/api/transactions", tags=["transactions"])
 
@@ -32,6 +34,7 @@ def _validate_repayment_balance(
     db: Session,
     customer: Optional[Customer],
     repayment_amount: float,
+    session_id: str,
     exclude_transaction_id: Optional[int] = None,
 ) -> None:
     if not customer:
@@ -40,7 +43,10 @@ def _validate_repayment_balance(
             detail="Customer name is required for repayment transactions.",
         )
     outstanding = get_customer_outstanding_balance(
-        db, customer.id, exclude_transaction_id=exclude_transaction_id
+        db,
+        customer.id,
+        exclude_transaction_id=exclude_transaction_id,
+        session_id=session_id,
     )
     if outstanding <= 0:
         raise HTTPException(
@@ -86,9 +92,12 @@ def list_transactions(
     include_demo: bool = Query(default=True),
     limit: int = Query(default=200, ge=1, le=500),
     db: Session = Depends(get_db),
+    session_id: str = Depends(get_session_id),
 ):
-    """List saved transactions with optional filters."""
-    stmt = select(Transaction).where(Transaction.is_deleted.is_(False))
+    """List saved transactions for the active session with optional filters."""
+    stmt = select(Transaction).where(
+        Transaction.session_id == session_id, Transaction.is_deleted.is_(False)
+    )
 
     if transaction_type and transaction_type != "all":
         stmt = stmt.where(Transaction.transaction_type == transaction_type)
@@ -116,11 +125,18 @@ def list_transactions(
 
 
 @router.post("", response_model=TransactionOut, status_code=status.HTTP_201_CREATED)
-def create_transaction(payload: TransactionCreate, db: Session = Depends(get_db)):
+def create_transaction(
+    payload: TransactionCreate,
+    db: Session = Depends(get_db),
+    session_id: str = Depends(get_session_id),
+):
     """Confirm and persist a reviewed transaction with duplicate and repayment validation."""
     if payload.client_request_id:
         existing_req = db.scalar(
-            select(Transaction).where(Transaction.client_request_id == payload.client_request_id)
+            select(Transaction).where(
+                Transaction.session_id == session_id,
+                Transaction.client_request_id == payload.client_request_id,
+            )
         )
         if existing_req:
             raise HTTPException(
@@ -128,21 +144,31 @@ def create_transaction(payload: TransactionCreate, db: Session = Depends(get_db)
                 detail="Duplicate submission prevented: this draft has already been saved.",
             )
 
+    enforce_session_quota(
+        db,
+        Transaction,
+        session_id,
+        settings.DEMO_MAX_TRANSACTIONS_PER_SESSION,
+        "transactions",
+    )
+
     customer = get_or_create_customer(
         db,
         customer_name=payload.customer_name,
         customer_id=payload.customer_id,
         customer_phone=payload.customer_phone,
         is_demo=payload.is_demo,
+        session_id=session_id,
     )
 
     if payload.transaction_type == TransactionType.REPAYMENT.value:
-        _validate_repayment_balance(db, customer, payload.amount)
+        _validate_repayment_balance(db, customer, payload.amount, session_id=session_id)
 
     if not payload.client_request_id:
         recent_cutoff = datetime.now(timezone.utc) - timedelta(seconds=10)
         recent_match = db.scalar(
             select(Transaction).where(
+                Transaction.session_id == session_id,
                 Transaction.is_deleted.is_(False),
                 Transaction.transaction_type == payload.transaction_type,
                 Transaction.amount == round(payload.amount, 2),
@@ -160,6 +186,7 @@ def create_transaction(payload: TransactionCreate, db: Session = Depends(get_db)
 
     amt = round(payload.amount, 2)
     tx = Transaction(
+        session_id=session_id,
         transaction_type=payload.transaction_type,
         amount=amt,
         description=payload.description,
@@ -180,16 +207,21 @@ def create_transaction(payload: TransactionCreate, db: Session = Depends(get_db)
 
 
 @router.post("/partial-sale", response_model=PartialSaleOut, status_code=status.HTTP_201_CREATED)
-def create_partial_sale(payload: PartialSaleCreate, db: Session = Depends(get_db)):
+def create_partial_sale(
+    payload: PartialSaleCreate,
+    db: Session = Depends(get_db),
+    session_id: str = Depends(get_session_id),
+):
     """Atomically record received cash and remaining customer credit without double counting."""
     if payload.client_request_id:
         existing_req = db.scalar(
             select(Transaction).where(
+                Transaction.session_id == session_id,
                 or_(
                     Transaction.client_request_id == payload.client_request_id,
                     Transaction.client_request_id == f"{payload.client_request_id}:cash",
                     Transaction.client_request_id == f"{payload.client_request_id}:credit",
-                )
+                ),
             )
         )
         if existing_req:
@@ -197,6 +229,14 @@ def create_partial_sale(payload: PartialSaleCreate, db: Session = Depends(get_db
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Duplicate submission prevented: this partial-payment sale has already been saved.",
             )
+
+    enforce_session_quota(
+        db,
+        Transaction,
+        session_id,
+        settings.DEMO_MAX_TRANSACTIONS_PER_SESSION,
+        "transactions",
+    )
 
     total_amt = round(payload.total_amount, 2)
     received_amt = round(payload.received_amount, 2)
@@ -208,6 +248,7 @@ def create_partial_sale(payload: PartialSaleCreate, db: Session = Depends(get_db
         customer_id=payload.customer_id,
         customer_phone=payload.customer_phone,
         is_demo=payload.is_demo,
+        session_id=session_id,
     )
 
     batch_id = f"ps-{uuid4().hex[:12]}"
@@ -220,6 +261,7 @@ def create_partial_sale(payload: PartialSaleCreate, db: Session = Depends(get_db
             else f"{payload.description} (Cash received of ₹{total_amt:g})"
         )
         cash_tx = Transaction(
+            session_id=session_id,
             transaction_type=TransactionType.SALE.value,
             amount=received_amt,
             description=cash_desc[:255],
@@ -248,6 +290,7 @@ def create_partial_sale(payload: PartialSaleCreate, db: Session = Depends(get_db
             else f"{payload.description} (Credit balance of ₹{total_amt:g})"
         )
         credit_tx = Transaction(
+            session_id=session_id,
             transaction_type=TransactionType.CREDIT_GIVEN.value,
             amount=balance_due,
             description=credit_desc[:255],
@@ -286,11 +329,15 @@ def create_partial_sale(payload: PartialSaleCreate, db: Session = Depends(get_db
 
 @router.put("/partial-sale/{batch_id}", response_model=PartialSaleOut)
 def update_partial_sale_batch(
-    batch_id: str, payload: PartialSaleUpdate, db: Session = Depends(get_db)
+    batch_id: str,
+    payload: PartialSaleUpdate,
+    db: Session = Depends(get_db),
+    session_id: str = Depends(get_session_id),
 ):
     """Atomically update a linked partial-payment sale batch and sync its linked invoice."""
     batch_rows = db.scalars(
         select(Transaction).where(
+            Transaction.session_id == session_id,
             Transaction.batch_id == batch_id,
             Transaction.is_deleted.is_(False),
         )
@@ -311,6 +358,7 @@ def update_partial_sale_batch(
         customer_id=payload.customer_id,
         customer_phone=payload.customer_phone,
         is_demo=batch_rows[0].is_demo,
+        session_id=session_id,
     )
 
     cash_leg = next(
@@ -331,6 +379,7 @@ def update_partial_sale_batch(
         )[:255]
         if cash_leg is None:
             cash_leg = Transaction(
+                session_id=session_id,
                 transaction_type=TransactionType.SALE.value,
                 amount=received_amt,
                 description=cash_desc,
@@ -366,6 +415,7 @@ def update_partial_sale_batch(
         )[:255]
         if credit_leg is None:
             credit_leg = Transaction(
+                session_id=session_id,
                 transaction_type=TransactionType.CREDIT_GIVEN.value,
                 amount=balance_due,
                 description=credit_desc,
@@ -415,6 +465,7 @@ def delete_partial_sale_batch(
     batch_id: str,
     confirm: bool = Query(default=False),
     db: Session = Depends(get_db),
+    session_id: str = Depends(get_session_id),
 ):
     """Atomically soft-delete all transactions in a partial-payment batch and void linked invoices."""
     if not confirm:
@@ -424,6 +475,7 @@ def delete_partial_sale_batch(
         )
     batch_rows = db.scalars(
         select(Transaction).where(
+            Transaction.session_id == session_id,
             Transaction.batch_id == batch_id,
             Transaction.is_deleted.is_(False),
         )
@@ -445,9 +497,17 @@ def delete_partial_sale_batch(
 
 
 @router.get("/{transaction_id}", response_model=TransactionOut)
-def get_transaction(transaction_id: int, db: Session = Depends(get_db)):
-    """Fetch a single saved transaction."""
-    tx = db.get(Transaction, transaction_id)
+def get_transaction(
+    transaction_id: int,
+    db: Session = Depends(get_db),
+    session_id: str = Depends(get_session_id),
+):
+    """Fetch a single saved transaction scoped to the active session."""
+    tx = db.scalar(
+        select(Transaction).where(
+            Transaction.id == transaction_id, Transaction.session_id == session_id
+        )
+    )
     if not tx or tx.is_deleted:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Transaction not found.")
     return _tx_to_out(tx)
@@ -455,10 +515,17 @@ def get_transaction(transaction_id: int, db: Session = Depends(get_db)):
 
 @router.put("/{transaction_id}", response_model=TransactionOut)
 def update_transaction(
-    transaction_id: int, payload: TransactionUpdate, db: Session = Depends(get_db)
+    transaction_id: int,
+    payload: TransactionUpdate,
+    db: Session = Depends(get_db),
+    session_id: str = Depends(get_session_id),
 ):
     """Correct any field on a saved transaction, recalculate linked totals, and sync invoices."""
-    tx = db.get(Transaction, transaction_id)
+    tx = db.scalar(
+        select(Transaction).where(
+            Transaction.id == transaction_id, Transaction.session_id == session_id
+        )
+    )
     if not tx or tx.is_deleted:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Transaction not found.")
 
@@ -467,6 +534,7 @@ def update_transaction(
         siblings = list(
             db.scalars(
                 select(Transaction).where(
+                    Transaction.session_id == session_id,
                     Transaction.batch_id == tx.batch_id,
                     Transaction.is_deleted.is_(False),
                     Transaction.id != tx.id,
@@ -497,13 +565,17 @@ def update_transaction(
             customer_id=payload.customer_id,
             customer_phone=payload.customer_phone,
             is_demo=tx.is_demo,
+            session_id=session_id,
         )
     else:
         new_customer = tx.customer
         if new_customer and payload.customer_phone:
             new_customer.phone = payload.customer_phone.strip()
 
-    if new_type in (TransactionType.CREDIT_GIVEN.value, TransactionType.REPAYMENT.value) and new_customer is None:
+    if (
+        new_type in (TransactionType.CREDIT_GIVEN.value, TransactionType.REPAYMENT.value)
+        and new_customer is None
+    ):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Customer name is required for credit or repayment transactions.",
@@ -511,7 +583,11 @@ def update_transaction(
 
     if new_type == TransactionType.REPAYMENT.value:
         _validate_repayment_balance(
-            db, new_customer, new_amount, exclude_transaction_id=tx.id
+            db,
+            new_customer,
+            new_amount,
+            session_id=session_id,
+            exclude_transaction_id=tx.id,
         )
 
     tx.transaction_type = new_type
@@ -528,7 +604,11 @@ def update_transaction(
             2,
         )
         credit_amt = round(
-            sum(r.amount for r in all_batch if r.transaction_type == TransactionType.CREDIT_GIVEN.value),
+            sum(
+                r.amount
+                for r in all_batch
+                if r.transaction_type == TransactionType.CREDIT_GIVEN.value
+            ),
             2,
         )
         total_amt = round(cash_amt + credit_amt, 2)
@@ -558,6 +638,7 @@ def soft_delete_transaction(
         description="Delete entire linked partial-payment batch atomically if present",
     ),
     db: Session = Depends(get_db),
+    session_id: str = Depends(get_session_id),
 ):
     """Audit-safe soft delete requiring explicit confirmation and batch/invoice safety."""
     if not confirm:
@@ -565,7 +646,11 @@ def soft_delete_transaction(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Explicit confirmation (?confirm=true) is required before deleting a transaction.",
         )
-    tx = db.get(Transaction, transaction_id)
+    tx = db.scalar(
+        select(Transaction).where(
+            Transaction.id == transaction_id, Transaction.session_id == session_id
+        )
+    )
     if not tx or tx.is_deleted:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Transaction not found.")
 
@@ -574,6 +659,7 @@ def soft_delete_transaction(
         siblings = list(
             db.scalars(
                 select(Transaction).where(
+                    Transaction.session_id == session_id,
                     Transaction.batch_id == tx.batch_id,
                     Transaction.is_deleted.is_(False),
                     Transaction.id != tx.id,
