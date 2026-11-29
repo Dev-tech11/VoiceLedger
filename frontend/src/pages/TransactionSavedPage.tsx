@@ -10,6 +10,7 @@ import { formatDateShort, formatINR } from "../utils/format";
 export const TransactionSavedPage: React.FC = () => {
   const {
     navigate,
+    sessionInfo,
     savedTransaction,
     savedPartialSale,
     autoGenerateInvoiceOnSave,
@@ -66,7 +67,9 @@ export const TransactionSavedPage: React.FC = () => {
         </div>
         <div>
           <p className="text-xs font-bold uppercase tracking-wider text-forest">
-            Confirmed in SQLite Database
+            {sessionInfo?.storage_backend === "postgresql"
+              ? "Confirmed in Cloud PostgreSQL"
+              : "Confirmed in SQLite Database"}
           </p>
           <h1 className="mt-1 text-2xl font-bold text-ink">
             Transaction Saved · பதிவு செய்யப்பட்டது

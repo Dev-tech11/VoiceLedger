@@ -2,8 +2,8 @@
 
 **Hackathon:** Scaler × Wispr Flow – India Runs on Voice (Round 2)  
 **Theme:** Livelihoods and Small Business  
-**Status:** Unauthenticated local prototype (single-shopkeeper local/Docker deployment; no login or cloud sync).  
-**Public Repository:** `https://github.com/Dev-tech11/VoiceLedger`
+**Live Prototype:** `https://voiceledger-one.vercel.app` (public HTTPS hackathon demo on Vercel + Neon PostgreSQL with isolated guest sessions)  
+**Public Repository:** `https://github.com/Dev-tech11/VoiceLedger` (`main` for Docker/SQLite, `vercel-deployment` for Vercel + Neon PostgreSQL)
 
 VoiceLedger is a voice-first bookkeeping and invoicing assistant for Indian kirana shopkeepers, street vendors, small retailers, and local service providers. Merchants speak or dictate daily sales, expenses, partial payments, customer credit, and repayments in **English (`en-IN`), Tamil (`ta-IN`), or Tanglish** using the built-in Dashboard microphone or **Wispr Flow**.
 
@@ -94,6 +94,8 @@ npm run build
 
 ## Known Limitations & Deployment Notes (Honest Disclosure)
 
-- **Local Prototype & Storage:** VoiceLedger is an unauthenticated local-first prototype using persistent SQLite (`voiceledger_data` Docker volume at `/app/data/voiceledger.db`). Standard serverless platforms with ephemeral filesystems (such as standard Vercel Functions) do not provide durable local SQLite storage across invocations and are omitted until paired with an external managed database and user authentication.
+- **Cloud Demo vs. Local Docker Storage:**
+  - **Local / Docker (`main` & `vercel-deployment` via `docker compose up --build`):** Uses persistent local SQLite (`voiceledger_data` Docker volume at `/app/data/voiceledger.db`) without `.env` files or API keys.
+  - **Live Vercel Prototype (`https://voiceledger-one.vercel.app` on `vercel-deployment`):** Runs Vite static frontend + FastAPI Python Serverless Functions backed by **Neon PostgreSQL** (`free_v3`), with HMAC-signed `HttpOnly` cookie session isolation (`PUBLIC_DEMO_MODE=true`) so each visitor gets an isolated workspace without accounts. Please enter synthetic demo data only; no private local records are migrated to the cloud.
 - **Speech Recognition:** Browser `SpeechRecognition` quality depends on Chrome/device microphone and internet connectivity; mixed Tamil-English speech is never 100% accurate, which is why VoiceLedger preserves original transcripts and requires review before saving.
 - **WhatsApp Sharing:** Desktop WhatsApp web links cannot attach a PDF file automatically via URL; VoiceLedger downloads the PDF and opens `wa.me` with a pre-filled summary so the merchant attaches the file manually.
